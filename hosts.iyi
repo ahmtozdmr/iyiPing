@@ -1,0 +1,115 @@
+# Yapıştırılan ya da yazılan metinden cihaz listesi: Excel'den sekmeyle ayrılmış sütunlar,
+# "hostname,ip", "hostname;ip", "hostname ip" satırları, tek sütun ya da "10.0.0.0/24".
+
+module hosts
+
+import std/int
+import std/text
+
+pub struct Entry
+  getter name : String
+  # "" ise ada göre çözülür.
+  getter ip : String
+
+  def initialize(@name : String, @ip : String)
+  end
+end
+
+pub def ipv4(s : String) : UInt32?
+  parts = s.split('.')
+  return nil unless parts.size == 4
+  v = 0_u32
+  parts.each do |p|
+    return nil if p.empty? || p.size > 3
+    n = 0
+    p.each_char do |c|
+      return nil if c < '0' || c > '9'
+      n = n * 10 + (c.ord - 48)
+    end
+    return nil if n > 255
+    v = (v << 8) | n.to_u32
+  end
+  v
+end
+
+pub def ip_text(v : UInt32) : String
+  "#{v >> 24}.#{(v >> 16) & 255}.#{(v >> 8) & 255}.#{v & 255}"
+end
+
+# En geniş subnet: 4094 adres.
+pub WIDEST = 20
+
+# "10.0.0.0/24" -> 10.0.0.1 ... 10.0.0.254. Subnet değilse ya da /20'den genişse nil.
+pub def subnet(s : String) : Array(String)?
+  parts = s.split('/')
+  return nil unless parts.size == 2
+  base = ipv4(parts[0].strip)
+  bits = parts[1].strip.to_i?
+  return nil if base.nil? || bits.nil? || bits < WIDEST || bits > 32
+  count = 1_i64 << (32 - bits)
+  first = base.to_i64 // count * count
+  last = first + count - 1
+  # Ağ ve yayın adresleri; /31 ve /32'de yoktur.
+  if bits < 31
+    first += 1
+    last -= 1
+  end
+  out = [] of String
+  while first <= last
+    out << ip_text(first.to_u32)
+    first += 1
+  end
+  out
+end
+
+# "10.0.0.300", "10.0.0" ya da "10.0.0.0/8": yalnız rakam, nokta ve bölü; ama kullanılamaz.
+pub def bad_ip?(s : String) : Bool
+  return false if !ipv4(s).nil? || !subnet(s).nil?
+  s.each_char { |c| return false unless c == '.' || c == '/' || (c >= '0' && c <= '9') }
+  true
+end
+
+def cells(line : String) : Array(String)
+  sep = line.includes?("\t") ? '\t' : (line.includes?(";") ? ';' : ',')
+  line.split(sep).map { |c| clean(c) }
+end
+
+# Boşluk, Excel'in tırnakları ve bölünmez boşluk olmadan.
+def clean(s : String) : String
+  s.gsub('\u{A0}', ' ').gsub('"', ' ').strip
+end
+
+HEADINGS = ["host", "hostname", "host name", "host adı", "ad", "adı", "cihaz", "name", "sunucu", "bilgisayar", "ip", "ip address", "ip adresi", "ip adres"]
+
+def address?(s : String) : Bool
+  !ipv4(s).nil? || !subnet(s).nil?
+end
+
+pub def parse(text : String) : Array(Entry)
+  out = [] of Entry
+  text.gsub("\r\n", "\n").gsub('\r', '\n').split('\n').each do |line|
+    filled = cells(line).reject { |c| c.empty? }
+    next if filled.empty?
+    # Başlık satırı; bu programdan kopyalanan tablonun başlığı da.
+    next if filled.first(2).all? { |c| HEADINGS.includes?(c.downcase) }
+    # Elle yazılmış "srv1 10.0.0.1".
+    if filled.size == 1
+      words = filled[0].split(' ').reject { |w| w.empty? }
+      filled = words if words.size == 2 && words.any? { |w| address?(w) }
+    end
+    ip = filled.find { |c| address?(c) }
+    if ip
+      name = filled.find { |c| c != ip } || ""
+      if many = subnet(ip)
+        many.each { |one| out << Entry.new(filled.size == 2 ? name : "", one) }
+      else
+        out << Entry.new(name, ip)
+      end
+    else
+      # Adın yanında bozuk bir IP: ada bakılmaz, IP bildirilir.
+      wrong = filled.find { |c| bad_ip?(c) && (c.split('.').size == 4 || c.includes?("/")) }
+      out << Entry.new(wrong || filled[0], "")
+    end
+  end
+  out
+end

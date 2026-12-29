@@ -1,0 +1,20 @@
+module test/config_test
+
+import std/text
+import column::{Col}
+import ports::{Port}
+import config::{Settings}
+
+a = Settings.new
+a.every = 5
+a.check_ports = false
+a.columns = [Col::Ip, Col::Open]
+a.ports = [Port.new("a,b", 61616), Port.new("", 22, false)]
+b = Settings.new
+b.read("\u{FEFF}" + a.text)
+raise "gidiş dönüş" unless b.text == a.text && b.ports[0].name == "a,b" && !b.ports[1].on
+c = Settings.new
+c.read("aralik=x\nsutunlar=Yok\nport=1,99999,z\nbozuk\n")
+raise "bozuk dosya" unless c.text == Settings.new.text
+puts "config ok"
+exit 0

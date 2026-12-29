@@ -1,0 +1,913 @@
+# iyiPing: yapıştırılan ya da elle yazılan cihazları sürekli pingler, açık portlarına bakar.
+# Pingler ve port kontrolleri kendi görevlerinde sürer; pencere ve tablo tek iş
+# parçacığındadır.
+
+@[Unsafe("pencere yordamı ve Win32 denetimleri")]
+module main
+
+import std/float
+import std/int
+import std/math::{Math}
+import std/text
+import std/traits
+import hosts::{Entry, parse, ipv4, ip_text, bad_ip?}
+import ping::{answers}
+import system::{ticks}
+import column::{Col}
+import device::{Health, Target}
+import export::{Sheet}
+import ports::{PortAnswer, ask_port, port_answers}
+import port_list::{PortsWindow}
+import config::{Settings}
+import win::*
+
+# 50 ms'lik bir turda en çok bu kadar ping başlar: saniyede en çok 1000. Daha uzun listede
+# aralık kendiliğinden uzar, port kontrolüne de sıra kalır.
+STARTS    = 50
+INTERVALS = [1, 2, 5, 10, 30, 60]
+HINT      = "Excel'de hostname ve IP sütunlarını kopyalayıp Ctrl+V'ye basın ya da yukarıya elle yazın."
+SHOWS     = ["Tümü", "Erişilenler", "Erişilemeyenler", "Olası sorunlular"]
+
+# Açık cihazların portlarına dakikada bir, aynı anda en çok bu kadar bağlantıyla bakılır.
+PORTS_EVERY = 60000
+PORTS_BUSY  =   256
+
+# Col sırasıyla.
+TITLES = ["Host adı", "IP", "Durum", "Süre (ms)", "Açık portlar", "Kapanan portlar", "Başarılı", "Hatalı", "% Kayıp", "Art arda hata", "Ort. (ms)", "Min (ms)", "Maks (ms)", "Son başarılı", "Son hata"]
+WIDTHS = [150, 110, 150, 70, 190, 110, 65, 60, 65, 90, 70, 65, 70, 85, 75]
+
+ID_ADD     =  1 # IDOK: yazı alanında Enter da buraya gelir.
+ID_PASTE   = 10
+ID_TOGGLE  = 11
+ID_RESET   = 12
+ID_COPY    = 13
+ID_CLEAR   = 14
+ID_EVERY   = 15
+ID_LIST    = 16
+ID_EDIT    = 17
+ID_SHOW    = 18
+ID_CHECK   = 19
+ID_PORTS   = 20
+ID_COLUMNS = 21
+ID_EXPORT  = 22
+ID_IPS     = 23
+ID_SCAN    = 24
+ID_DELETE  = 25
+ID_ALL     = 26
+
+GREEN = 0x3C8A12_u32 # COLORREF: 0xBBGGRR
+RED   = 0x2B2BC8_u32
+GREY  = 0x808080_u32
+AMBER = 0x0060C0_u32
+
+BUSY = "Pano şu anda kullanılamıyor, yeniden deneyin."
+
+def numeric?(c : Col) : Bool
+  case c
+  when Col::Name, Col::Ip, Col::Status, Col::Open, Col::Closed, Col::LastGood, Col::LastBad then false
+  else                                                                                          true
+  end
+end
+
+struct PortAsk
+  getter target : Target
+  getter port : Int32
+  # Elle istendi: cihaz ping'e yanıt vermese de bakılır.
+  getter forced : Bool
+
+  def initialize(@target : Target, @port : Int32, @forced : Bool)
+  end
+end
+
+class App
+  @@current : App? = nil
+
+  def self.current : App?
+    @@current
+  end
+
+  @targets : Array(Target) = [] of Target
+  # Silinen ama ad sorgusu süren cihazlar.
+  @leaving : Array(Target) = [] of Target
+  # Ekrandaki sıra.
+  @order : Array(Target) = [] of Target
+  @sorted_by : Col? = nil
+  @down : Bool = false
+  @settings : Settings = Settings.new
+  @every : Int32 = 1000
+  @show : Int32 = 0
+  # Sıradaki turda ilk bakılacak cihaz: uzun listede herkese sıra gelir.
+  @next : Int32 = 0
+  @asks : Array(PortAsk) = [] of PortAsk
+  @asked : Int32 = 0
+  @ports_busy : Int32 = 0
+  # Elle istenen kontrollerin cihazları (Target#serial).
+  @forced : Hash(Int32, Bool) = {} of Int32 => Bool
+  @ports_window : PortsWindow? = nil
+  @widths : Array(Int32) = [] of Int32
+  @running : Bool = true
+  @changed : Bool = false
+  @drawn_at : Int64 = 0_i64
+  @pause : Int64 = 250_i64
+  @note : String = ""
+  @note_until : Int64 = 0_i64
+  @dpi : Int32 = 96
+  # Listeye verilen metin, liste onu kopyalayana kadar burada kalır.
+  @shown : Array(UInt16) = [0_u16]
+  @buttons : Array(Void*) = [] of Void*
+  @upper : Array(Void*) = [] of Void*
+  @class_name : Array(UInt16) = [0_u16]
+
+  def initialize(@group : IyiGroup)
+    @main = NULL
+    @list = NULL
+    @edit = NULL
+    @add = NULL
+    @combo = NULL
+    @check = NULL
+    @label = NULL
+    @shows = NULL
+    @status = NULL
+    @font = NULL
+    @inst = ::LibWin.GetModuleHandleW(Pointer(UInt16).new(0_u64))
+  end
+
+  def px(n : Int32) : Int32
+    n * @dpi // 96
+  end
+
+  def make(cls : String, text : String, style : UInt32, id : Int32, ex : UInt32 = 0_u32) : Void*
+    control(@main, @font, cls, text, style, id, ex)
+  end
+
+  def open : Nil
+    @@current = self
+    @settings.read(read_file(ini))
+    @every = @settings.every * 1000
+    ic = ::LibWin::InitControls.new
+    ic.size = 8_u32
+    ic.classes = 0x05_u32 # liste ve durum çubuğu
+    ::LibWin.InitCommonControlsEx(pointerof(ic))
+    @dpi = ::LibWin.GetDpiForSystem.to_i32
+    @widths = WIDTHS.map { |w| px(w) }
+    face = wide("Segoe UI")
+    @font = ::LibWin.CreateFontW(-px(12), 0, 0, 0, 400, 0_u32, 0_u32, 0_u32, 1_u32, 0_u32, 0_u32, 5_u32, 0_u32, face.to_unsafe)
+
+    name = wide("iyiPing")
+    @class_name = name
+    wc = ::LibWin::WndClassExW.new
+    wc.cb_size = sizeof(::LibWin::WndClassExW).to_u32
+    wc.wnd_proc = ->(hwnd : Void*, msg : UInt32, wp : UInt64, lp : Int64) do
+      if app = App.current
+        app.message(hwnd, msg, wp, lp)
+      else
+        ::LibWin.DefWindowProcW(hwnd, msg, wp, lp)
+      end
+    end
+    wc.instance = @inst
+    wc.icon = ::LibWin.LoadIconW(@inst, 1_u64)
+    wc.cursor = ::LibWin.LoadCursorW(NULL, 32512_u64)
+    wc.background = Pointer(Void).new(16_u64) # COLOR_BTNFACE + 1
+    wc.class_name = name.to_unsafe
+    ::LibWin.RegisterClassExW(pointerof(wc))
+    title = wide("iyiPing")
+    # WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN; yeri Windows seçer.
+    @main = ::LibWin.CreateWindowExW(0_u32, name.to_unsafe, title.to_unsafe, 0x02CF0000_u32, -2147483648, 0, px(1120), px(620), NULL, 0_u64, @inst, NULL)
+
+    tab = 0x10000_u32 # WS_TABSTOP
+    # WS_EX_CLIENTEDGE, ES_AUTOHSCROLL
+    @edit = make("EDIT", "", tab | 0x80_u32, ID_EDIT, 0x200_u32)
+    send_text(@edit, 0x1501_u32, 1_i64, "Hostname, IP, hostname,IP ya da 10.0.0.0/24") # EM_SETCUEBANNER
+    @add = make("BUTTON", "Ekle", tab | 1_u32, ID_ADD)
+    @check = make("BUTTON", "Portları kontrol et", tab | 3_u32, ID_CHECK)
+    send(@check, 0xF1_u32, @settings.check_ports ? 1_i64 : 0_i64) # BM_SETCHECK
+    @upper = [
+      @check,
+      make("BUTTON", "Portlar...", tab, ID_PORTS),
+      make("BUTTON", "Sütunlar", tab, ID_COLUMNS),
+      make("BUTTON", "Dışa aktar...", tab, ID_EXPORT),
+    ]
+    @buttons = [
+      make("BUTTON", "Yapıştır", tab, ID_PASTE),
+      make("BUTTON", "Durdur", tab, ID_TOGGLE),
+      make("BUTTON", "Sıfırla", tab, ID_RESET),
+      make("BUTTON", "Kopyala", tab, ID_COPY),
+      make("BUTTON", "Listeyi temizle", tab, ID_CLEAR),
+    ]
+    @combo = make("COMBOBOX", "", tab | 0x200003_u32, ID_EVERY)
+    INTERVALS.each { |n| send_text(@combo, 0x143_u32, 0_i64, "Her #{n} sn") }
+    send(@combo, 0x14E_u32, (INTERVALS.index(@settings.every) || 0).to_i64)
+    @label = make("STATIC", "Göster:", 0x202_u32, 0) # SS_RIGHT | SS_CENTERIMAGE
+    @shows = make("COMBOBOX", "", tab | 0x200003_u32, ID_SHOW)
+    SHOWS.each { |t| send_text(@shows, 0x143_u32, 0_i64, t) }
+    send(@shows, 0x14E_u32)
+    # LVS_REPORT | LVS_SHOWSELALWAYS | LVS_OWNERDATA
+    @list = make("SysListView32", "", tab | 0x1009_u32, ID_LIST, 0x200_u32)
+    # Tam satır seçimi, çift arabellek, sütun taşıma, ince çizgiler.
+    send(@list, 0x1036_u32, 0_i64, 0x10031_i64)
+    columns
+    @status = make("msctls_statusbar32", "", 0x100_u32, 0)
+    layout
+    refresh
+    ::LibWin.ShowWindow(@main, 1)
+    ::LibWin.SetFocus(@edit)
+    ::LibWin.SetTimer(@main, 1_u64, 50_u32, NULL)
+  end
+
+  def ini : String
+    "#{program_folder}iyiPing.ini"
+  end
+
+  def save_settings : Nil
+    text = @settings.text
+    say("Ayarlar kaydedilemedi: programın klasörüne yazılamıyor.") unless write_file(ini, text.to_unsafe, text.bytesize)
+  end
+
+  # Görünen sütunları listeye yeniden kurar.
+  def columns : Nil
+    @settings.columns.each_with_index { |c, i| list_column(@list, i, TITLES[c.value], @widths[c.value], numeric?(c)) }
+    arrow
+  end
+
+  def run : Nil
+    m = ::LibWin::Msg.new
+    while ::LibWin.GetMessageW(pointerof(m), NULL, 0_u32, 0_u32) > 0
+      window = @ports_window
+      next if window.nil? && m.message == 0x100_u32 && key(m.wparam.to_i32)
+      next if ::LibWin.IsDialogMessageW(window ? window.handle : @main, pointerof(m)) != 0
+      ::LibWin.TranslateMessage(pointerof(m))
+      ::LibWin.DispatchMessageW(pointerof(m))
+    end
+  end
+
+  # true: tuş kullanıldı.
+  def key(k : Int32) : Bool
+    ctrl = ::LibWin.GetKeyState(0x11) < 0
+    typing = ::LibWin.GetFocus == @edit
+    if ctrl && k == 0x56 # V
+      # Yazı alanında tek satırlık metin oraya yapışır, Excel'den gelen listeye.
+      if typing
+        text = clipboard(@main).strip
+        return false unless text.includes?("\n") || text.includes?("\t")
+      end
+      paste
+      return true
+    end
+    if !typing && ctrl && k == 0x43 # C
+      copy
+      return true
+    end
+    if !typing && ctrl && k == 0x41 # A
+      mark(-1, true)
+      return true
+    end
+    if ::LibWin.GetFocus == @list && k == 0x2E # Delete
+      remove_selected
+      return true
+    end
+    false
+  end
+
+  def message(hwnd : Void*, msg : UInt32, wp : UInt64, lp : Int64) : Int64
+    # @main kurulurken gelen iletiler de onundur.
+    if @main.address != 0 && hwnd != @main
+      if (window = @ports_window) && hwnd == window.handle
+        if msg == 0x111_u32
+          window.command((wp & 0xFFFF_u64).to_i32)
+          return 0_i64
+        elsif msg == 0x10_u32 # WM_CLOSE
+          window.close(nil)
+          return 0_i64
+        end
+      end
+      return ::LibWin.DefWindowProcW(hwnd, msg, wp, lp)
+    end
+    case msg
+    when 0x02_u32 # WM_DESTROY
+      ::LibWin.PostQuitMessage(0)
+      return 0_i64
+    when 0x05_u32 # WM_SIZE
+      layout
+      return 0_i64
+    when 0x24_u32 # WM_GETMINMAXINFO: ptMinTrackSize
+      p = Pointer(Int32).new(lp.unsafe_to_u64)
+      p[6] = px(880)
+      p[7] = px(300)
+      return 0_i64
+    when 0x113_u32 # WM_TIMER
+      tick
+      return 0_i64
+    when 0x111_u32 # WM_COMMAND
+      command((wp & 0xFFFF_u64).to_i32, ((wp >> 16) & 0xFFFF_u64).to_i32)
+      return 0_i64
+    when 0x7B_u32 # WM_CONTEXTMENU
+      context_menu(Pointer(Void).new(wp), lp)
+      return 0_i64
+    when 0x4E_u32 # WM_NOTIFY
+      return notify(lp)
+    end
+    ::LibWin.DefWindowProcW(hwnd, msg, wp, lp)
+  end
+
+  def layout : Nil
+    return if @status.address == 0
+    r = ::LibWin::RectI.new
+    ::LibWin.GetClientRect(@main, pointerof(r))
+    w = r.right
+    h = r.bottom
+    return if h == 0
+    send(@status, 0x05_u32)
+    s = ::LibWin::RectI.new
+    ::LibWin.GetWindowRect(@status, pointerof(s))
+    gap = px(8)
+    bh = px(26)
+    # Üst sıra: elle giriş. Alt sıra: düğmeler.
+    ew = px(330)
+    ::LibWin.MoveWindow(@edit, gap, gap + px(2), ew, px(22), 1)
+    ::LibWin.MoveWindow(@add, gap + ew + px(6), gap, px(70), bh, 1)
+    x = gap + ew + px(90)
+    place(@upper, [145, 80, 80, 105], x, gap)
+    y = gap + bh + px(6)
+    x = place(@buttons, [80, 75, 75, 80, 115], gap, y)
+    ::LibWin.MoveWindow(@combo, x, y + px(1), px(95), px(220), 1)
+    ::LibWin.MoveWindow(@label, x + px(100), y, px(55), bh, 1)
+    ::LibWin.MoveWindow(@shows, x + px(160), y + px(1), px(150), px(220), 1)
+    top = y + bh + gap
+    ::LibWin.MoveWindow(@list, gap, top, w - 2 * gap, Math.max(h - (s.bottom - s.top) - top - px(4), 10), 1)
+  end
+
+  # Yan yana dizer, sıradaki boş yeri döndürür.
+  def place(windows : Array(Void*), widths : Array(Int32), x : Int32, y : Int32) : Int32
+    windows.each_with_index do |b, i|
+      ::LibWin.MoveWindow(b, x, y, px(widths[i]), px(26), 1)
+      x += px(widths[i] + 6)
+    end
+    x
+  end
+
+  def command(id : Int32, code : Int32) : Nil
+    case id
+    when ID_ADD    then add_typed
+    when ID_PASTE  then paste
+    when ID_TOGGLE then toggle
+    when ID_RESET  then reset
+    when ID_COPY   then copy
+    when ID_CLEAR  then clear
+    when ID_EVERY   then pace if code == 1 # CBN_SELCHANGE
+    when ID_SHOW    then show_only if code == 1
+    when ID_CHECK   then check_ports
+    when ID_PORTS   then edit_ports
+    when ID_COLUMNS then pick_columns(nil)
+    when ID_EXPORT  then export
+    end
+  end
+
+  def notify(lp : Int64) : Int64
+    at = lp.unsafe_to_u64
+    hdr = Pointer(::LibWin::NmHdr).new(at)
+    return 0_i64 unless hdr.value.from == @list && @list.address != 0
+    case hdr.value.code
+    when -177 # LVN_GETDISPINFOW
+      info = Pointer(::LibWin::NmDispInfo).new(at)
+      item = info.value.item
+      if item.mask & 1 != 0 && (t = @order[item.item]?)
+        if c = @settings.columns[item.sub_item]?
+          @shown = wide(t.cell(c, @settings.ports))
+          item.text = @shown.to_unsafe
+          info.value.item = item
+        end
+      end
+    when -12 # NM_CUSTOMDRAW
+      return paint(Pointer(::LibWin::NmDraw).new(at))
+    when -108 # LVN_COLUMNCLICK
+      sort_by(@settings.columns[Pointer(::LibWin::NmListView).new(at).value.sub_item])
+    end
+    0_i64
+  end
+
+  # Satırın tamamı durumunun renginde.
+  def paint(d : ::LibWin::NmDraw*) : Int64
+    case d.value.stage
+    when 0x1_u32 then 0x20_i64
+    when 0x10001_u32
+      if t = @order[d.value.item.to_i32]?
+        d.value.text_color = case t.health
+                             in Health::Up      then GREEN
+                             in Health::Trouble then AMBER
+                             in Health::Down    then RED
+                             in Health::Waiting then GREY
+                             end
+      end
+      0x2_i64
+    else 0_i64
+    end
+  end
+
+  # Başlıkta ya da satırlarda sağ tık; klavyede menü tuşu.
+  def context_menu(from : Void*, lp : Int64) : Nil
+    at = ::LibWin::PointI.new
+    ::LibWin.GetCursorPos(pointerof(at))
+    r = ::LibWin::RectI.new
+    ::LibWin.GetWindowRect(header, pointerof(r))
+    if lp != -1_i64 && at.x >= r.left && at.x < r.right && at.y >= r.top && at.y < r.bottom
+      pick_columns(at)
+      return
+    end
+    return unless from == @list
+    if lp == -1_i64
+      ::LibWin.GetWindowRect(@list, pointerof(r))
+      at.x = r.left + px(40)
+      at.y = r.top + px(40)
+    end
+    read_selection
+    any = @order.any? { |t| t.chosen }
+    m = Menu.new
+    m.add(ID_COPY, "Satırları kopyala\tCtrl+C", false, any)
+    m.add(ID_IPS, "IP adreslerini kopyala", false, any)
+    m.add(ID_SCAN, "Portları şimdi kontrol et", false, any)
+    m.add(ID_DELETE, "Listeden sil\tDel", false, any)
+    m.line
+    m.add(ID_ALL, "Tümünü seç\tCtrl+A", false, !@order.empty?)
+    m.add(ID_PASTE, "Yapıştır\tCtrl+V")
+    case m.show(@main, at.x, at.y)
+    when ID_COPY   then copy
+    when ID_IPS    then copy_ips
+    when ID_SCAN   then scan_selected
+    when ID_DELETE then remove_selected
+    when ID_ALL    then mark(-1, true)
+    when ID_PASTE  then paste
+    end
+  end
+
+  # at yoksa "Sütunlar" düğmesinin altında.
+  def pick_columns(at : ::LibWin::PointI?) : Nil
+    if at.nil?
+      r = ::LibWin::RectI.new
+      ::LibWin.GetWindowRect(@upper[2], pointerof(r))
+      at = ::LibWin::PointI.new
+      at.x = r.left
+      at.y = r.bottom
+    end
+    now = @settings.columns
+    m = Menu.new
+    # Son sütun kaldırılamaz.
+    Col.values.each { |c| m.add(100 + c.value, TITLES[c.value], now.includes?(c), now.size > 1 || !now.includes?(c)) }
+    picked = m.show(@main, at.x, at.y) - 100
+    return if picked < 0
+    now.each_with_index { |c, i| @widths[c.value] = send(@list, 0x101D_u32, i.to_i64).to_i32 }
+    now.size.times { send(@list, 0x101C_u32) }
+    @settings.columns = Col.values.select { |c| c.value == picked ? !now.includes?(c) : now.includes?(c) }
+    columns
+    ::LibWin.InvalidateRect(@list, NULL, 1)
+    save_settings
+  end
+
+  # Ekleme
+
+  def add_typed : Nil
+    text = window_text(@edit).strip
+    return if text.empty?
+    entries = parse(text)
+    if entries.empty?
+      say("Bir hostname ya da IP yazın.")
+      return
+    end
+    if e = entries.find { |x| x.ip.empty? && bad_ip?(x.name) }
+      say(bad_text(e.name))
+      return
+    end
+    add(entries)
+    set_text(@edit, "")
+    ::LibWin.SetFocus(@edit)
+  end
+
+  def paste : Nil
+    entries = parse(clipboard(@main))
+    good = entries.reject { |x| x.ip.empty? && bad_ip?(x.name) }
+    if entries.empty?
+      say("Panoda hostname ya da IP bulunamadı.")
+      return
+    end
+    add(good) unless good.empty?
+    if e = entries.find { |x| x.ip.empty? && bad_ip?(x.name) }
+      say("#{good.empty? ? "" : "#{@note} "}#{bad_text(e.name)}")
+    end
+  end
+
+  def bad_text(s : String) : String
+    s.includes?("/") ? "Subnet /20 ile /32 arasında olmalı: #{s}" : "Geçersiz IP: #{s}"
+  end
+
+  def add(entries : Array(Entry)) : Nil
+    known = {} of String => Bool
+    # Adsız bir IP, adlı ya da adsız zaten listedeyse eklenmez.
+    @targets.each do |t|
+      known[key_of(t.name, t.ip)] = true
+      known[key_of("", t.ip)] = true if t.ip != 0
+    end
+    added = 0
+    entries.each do |e|
+      ip = ipv4(e.ip) || 0_u32
+      k = key_of(e.name, ip)
+      next if known[k]?
+      known[k] = true
+      @targets << Target.new(e.name, ip)
+      added += 1
+    end
+    skipped = entries.size - added
+    say(skipped > 0 ? "#{added} cihaz eklendi, #{skipped} tanesi zaten listedeydi." : "#{added} cihaz eklendi.")
+    refresh
+  end
+
+  def key_of(name : String, ip : UInt32) : String
+    "#{name.downcase}|#{ip}"
+  end
+
+  # Düğmeler
+
+  def pace : Nil
+    @settings.every = INTERVALS[send(@combo, 0x147_u32).to_i32]
+    @every = @settings.every * 1000
+    t = ticks
+    @targets.each { |x| x.due = Math.min(x.due, t + @every) }
+    save_settings
+  end
+
+  def toggle : Nil
+    @running = !@running
+    set_text(@buttons[1], @running ? "Durdur" : "Başlat")
+    refresh
+  end
+
+  def reset : Nil
+    @targets.each { |t| t.reset }
+    refresh
+  end
+
+  def clear : Nil
+    leave(@targets)
+    @targets = [] of Target
+    refresh
+  end
+
+  def remove_selected : Nil
+    read_selection
+    gone = @order.select { |t| t.chosen }
+    return if gone.empty?
+    leave(gone)
+    @targets = @targets.reject { |t| t.gone }
+    refresh(false)
+    say("#{gone.size} cihaz silindi.")
+  end
+
+  def leave(gone : Array(Target)) : Nil
+    gone.each { |t| t.gone = true }
+    @leaving.concat(gone)
+  end
+
+  def show_only : Nil
+    @show = send(@shows, 0x147_u32).to_i32
+    refresh
+  end
+
+  # Seçili satırlar; seçim yoksa görünenlerin hepsi.
+  def wanted : Array(Target)
+    read_selection
+    some = @order.select { |t| t.chosen }
+    some.empty? ? @order : some
+  end
+
+  def sheet(rows : Array(Target)) : Sheet
+    # Sütunlar ekrandaki sırayla: başlıklar sürüklenmiş olabilir.
+    places = Array(Int32).new(@settings.columns.size, 0)
+    send(@list, 0x103B_u32, places.size.to_i64, places.to_unsafe.address.unsafe_to_i64)
+    shown = places.map { |i| @settings.columns[i] }
+    Sheet.new(shown.map { |c| TITLES[c.value] }, shown.map { |c| numeric?(c) },
+      rows.map { |t| shown.map { |c| t.cell(c, @settings.ports) } })
+  end
+
+  def copy : Nil
+    return if @order.empty?
+    rows = wanted
+    s = sheet(rows)
+    ok = set_clipboard(@main, s.tsv, s.clipboard_html)
+    say(ok ? "#{rows.size} satır kopyalandı; Excel'e yapıştırabilirsiniz." : BUSY)
+  end
+
+  def copy_ips : Nil
+    ips = wanted.map { |t| t.ip }.reject { |ip| ip == 0 }
+    ok = set_clipboard(@main, ips.map { |ip| ip_text(ip) + "\r\n" }.join(""))
+    say(ok ? "#{ips.size} IP adresi kopyalandı." : BUSY)
+  end
+
+  def export : Nil
+    if @order.empty?
+      say("Dışa aktarılacak satır yok.")
+      return
+    end
+    path = ask_save(@main, "iyiPing.xlsx")
+    return if path.nil?
+    # Ekranda görünen bütün satırlar, seçimden bağımsız.
+    rows = @order
+    s = sheet(rows)
+    ok = if path.downcase.ends_with?(".csv")
+           text = s.csv
+           write_file(path, text.to_unsafe, text.bytesize)
+         else
+           bytes = s.xlsx
+           write_file(path, bytes.to_unsafe, bytes.size)
+         end
+    say(ok ? "#{rows.size} satır dışa aktarıldı: #{path}" : "Dosya yazılamadı; Excel'de açıksa kapatıp yeniden deneyin.")
+  end
+
+  # Portlar
+
+  def numbers : Array(Int32)
+    @settings.ports.select { |p| p.on }.map { |p| p.number }
+  end
+
+  def check_ports : Nil
+    @settings.check_ports = send(@check, 0xF0_u32) == 1 # BM_GETCHECK
+    ports_changed
+  end
+
+  def edit_ports : Nil
+    @ports_window = PortsWindow.new(@main, @font, @dpi, @class_name, @settings.ports)
+    ::LibWin.EnableWindow(@main, 0)
+  end
+
+  # Pencere, düğmesinin iletisi bittikten sonra kapatılır.
+  def close_ports(window : PortsWindow) : Nil
+    @ports_window = nil
+    ::LibWin.EnableWindow(@main, 1)
+    ::LibWin.DestroyWindow(window.handle)
+    ::LibWin.SetFocus(@list)
+    if ports = window.result
+      @settings.ports = ports
+      ports_changed
+    end
+  end
+
+  def ports_changed : Nil
+    kept = @settings.check_ports ? numbers : [] of Int32
+    @asks.clear
+    @asked = 0
+    @forced.clear
+    @targets.each { |t| t.keep_ports(kept) }
+    save_settings
+    refresh
+  end
+
+  def scan_selected : Nil
+    read_selection
+    some = @order.select { |t| t.chosen && t.ip != 0 }
+    list = numbers
+    if list.empty?
+      say("Kontrol edilecek port seçilmemiş; \"Portlar...\" düğmesinden seçin.")
+      return
+    end
+    some.each do |t|
+      @forced[t.serial] = true
+      queue(t, list, true)
+    end
+    say("#{some.size} cihazın portları kontrol ediliyor.")
+  end
+
+  def queue(t : Target, list : Array(Int32), forced : Bool) : Nil
+    t.ports_due = ticks + PORTS_EVERY
+    t.ports_left += list.size
+    asks = list.map { |n| PortAsk.new(t, n, forced) }
+    if forced
+      # Elle istenen, bekleyenlerin önüne geçer.
+      @asks = asks + @asks[@asked, @asks.size - @asked]
+      @asked = 0
+    else
+      @asks.concat(asks)
+    end
+  end
+
+  def up?(t : Target) : Bool
+    h = t.health
+    h == Health::Up || h == Health::Trouble
+  end
+
+  def scan_ports(by : Hash(Int32, Target), came : Array(PortAnswer)) : Nil
+    @ports_busy -= came.size
+    came.each do |a|
+      t = by[a.serial]?
+      next if t.nil? || !@settings.ports.any? { |p| p.on && p.number == a.port }
+      forced = @forced[a.serial]? == true
+      # Cihaz bu arada gittiyse kapalı sonuç portu anlatmaz.
+      if a.open || forced || up?(t)
+        if t.port(a.port, a.open)
+          @asks << PortAsk.new(t, a.port, forced)
+        end
+        @changed = true
+      else
+        t.ports_left -= 1
+      end
+      @forced.delete(a.serial) if t.ports_left <= 0
+    end
+    if @settings.check_ports && @running
+      now = ticks
+      list = numbers
+      @targets.each { |t| queue(t, list, false) if t.ports_left <= 0 && now >= t.ports_due && up?(t) } unless list.empty?
+    end
+    while @ports_busy < PORTS_BUSY && @asked < @asks.size
+      a = @asks[@asked]
+      @asked += 1
+      next if a.target.gone
+      if a.forced || up?(a.target)
+        @ports_busy += 1
+        ask_port(@group, a.target.serial, ip_text(a.target.ip), a.port)
+      else
+        a.target.ports_left -= 1
+      end
+    end
+    if @asked > 0 && @asked == @asks.size
+      @asks.clear
+      @asked = 0
+    end
+  end
+
+  # Liste
+
+  def sort_by(column : Col) : Nil
+    if @sorted_by != column
+      @sorted_by = column
+      @down = false
+    elsif @down
+      @sorted_by = nil
+    else
+      @down = true
+    end
+    arrow
+    refresh
+  end
+
+  def header : Void*
+    Pointer(Void).new(send(@list, 0x101F_u32).unsafe_to_u64)
+  end
+
+  def arrow : Nil
+    @settings.columns.each_with_index do |c, i|
+      h = ::LibWin::HdItem.new
+      h.mask = 4_u32 # HDI_FORMAT
+      send(header, 0x120B_u32, i.to_i64, pointerof(h).address.unsafe_to_i64)
+      h.fmt = h.fmt & ~0x600
+      h.fmt = h.fmt | (@down ? 0x200 : 0x400) if c == @sorted_by
+      send(header, 0x120C_u32, i.to_i64, pointerof(h).address.unsafe_to_i64)
+    end
+  end
+
+  def filtered : Array(Target)
+    case @show
+    when 1 then @targets.select { |t| up?(t) }
+    when 2 then @targets.select { |t| t.health == Health::Down }
+    when 3 then @targets.select { |t| t.health == Health::Trouble }
+    else        @targets.dup
+    end
+  end
+
+  def ordered : Array(Target)
+    k = @sorted_by
+    list = filtered
+    return list if k.nil?
+    # Eşit satırlar eklenme sırasında kalır.
+    places = (0...list.size).to_a
+    numbers = list.map { |t| t.number(k) }
+    words = k == Col::Name || k == Col::Status || k == Col::LastGood || k == Col::LastBad
+    texts = list.map { |t| words ? t.cell(k, @settings.ports).downcase : "" }
+    sign = @down ? -1 : 1
+    sorted = places.sorted do |a, b|
+      c = numbers[a] < numbers[b] ? -1 : (numbers[a] > numbers[b] ? 1 : 0)
+      c = texts[a] <=> texts[b] if c == 0
+      c == 0 ? a <=> b : c * sign
+    end
+    sorted.map { |i| list[i] }
+  end
+
+  # index -1: hepsi.
+  def mark(index : Int32, on : Bool) : Nil
+    item = ::LibWin::LvItem.new
+    item.state = on ? 2_u32 : 0_u32 # LVIS_SELECTED
+    item.state_mask = 2_u32
+    send(@list, 0x102B_u32, index.to_i64, pointerof(item).address.unsafe_to_i64)
+  end
+
+  def read_selection : Nil
+    @order.each { |t| t.chosen = false }
+    i = -1
+    while (i = send(@list, 0x100C_u32, i.to_i64, 2_i64).to_i32) >= 0
+      if t = @order[i]?
+        t.chosen = true
+      end
+    end
+  end
+
+  # keep: seçim, satırlarla birlikte yer değiştirir.
+  def refresh(keep : Bool = true) : Nil
+    @changed = false
+    began = ticks
+    now = ordered
+    moved = now.size < @order.size
+    @order.each_with_index { |t, i| moved = true if !moved && now[i].serial != t.serial }
+    if moved
+      read_selection if keep
+      mark(-1, false)
+      # Görünmeyen satır seçili kalmaz.
+      held = now.select { |t| t.chosen }
+      @targets.each { |t| t.chosen = false }
+      held.each { |t| t.chosen = true }
+    end
+    @order = now
+    # LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL
+    send(@list, 0x102F_u32, now.size.to_i64, 3_i64)
+    now.each_with_index { |t, i| mark(i, true) if t.chosen } if moved && keep
+    if now.size > 0
+      top = send(@list, 0x1027_u32)
+      send(@list, 0x1015_u32, top, Math.min(top + send(@list, 0x1028_u32) + 1, now.size.to_i64 - 1))
+    end
+    show_status
+    @drawn_at = ticks
+    # Uzun listede tablo işlemcinin en çok beşte birini alır.
+    @pause = Math.max(250_i64, (@drawn_at - began) * 4)
+  end
+
+  def say(text : String) : Nil
+    @note = text
+    @note_until = ticks + 5000
+    show_status
+  end
+
+  def show_status : Nil
+    text = HINT
+    unless @targets.empty?
+      up = 0
+      down = 0
+      trouble = 0
+      @targets.each do |t|
+        case t.health
+        in Health::Up      then up += 1
+        in Health::Trouble then trouble += 1
+        in Health::Down    then down += 1
+        in Health::Waiting then nil
+        end
+      end
+      text = "Toplam #{@targets.size}   |   Erişilen #{up + trouble}   |   Erişilemeyen #{down}   |   Olası sorunlu #{trouble}"
+      text += "   |   Gösterilen #{@order.size}" if @show != 0
+      text += "   (durduruldu)" unless @running
+    end
+    text = "#{@note}   #{@targets.empty? ? "" : text}" if ticks < @note_until
+    set_text(@status, " #{text}")
+  end
+
+  def tick : Nil
+    t = ticks
+    @leaving = @leaving.reject { |x| x.poll; !x.looking? }
+    if (window = @ports_window) && window.closed
+      close_ports(window)
+    end
+    came = answers
+    open = port_answers
+    if came.empty? && open.empty?
+      scan_ports({} of Int32 => Target, open) unless @targets.empty?
+    else
+      by = {} of Int32 => Target
+      @targets.each { |x| by[x.serial] = x }
+      came.each do |a|
+        if x = by[a.serial]?
+          x.take(a)
+          @changed = true
+        end
+      end
+      scan_ports(by, open)
+    end
+    started = 0
+    first = @next
+    @targets.size.times do |i|
+      x = @targets[(first + i) % @targets.size]
+      @changed = true if x.poll
+      if @running && !x.busy? && t >= x.due && started < STARTS
+        x.start(@group, t, @every)
+        started += 1
+        @next = (first + i + 1) % @targets.size
+      end
+    end
+    if @changed && t - @drawn_at >= @pause
+      refresh
+    elsif @note_until != 0 && t >= @note_until
+      @note_until = 0_i64
+      show_status
+    end
+  end
+end
+
+group do |g|
+  app = App.new(g)
+  app.open
+  app.run
+  # Süren pingler beklenmez.
+  break
+end
+exit 0

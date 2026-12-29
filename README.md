@@ -1,0 +1,63 @@
+# iyiPing
+
+![iyiPing ekranı](ekran.png)
+
+Excel'den yapıştırılan cihazları sürekli pingleyen, açık portlarına bakan küçük bir Windows
+programı. Tek bir exe'dir; kurulum ve yönetici hakkı gerekmez.
+[iyi](https://iyi.dev) 0.22.0 ile, Windows'un hazır arayüzü üzerine yazıldı.
+
+## Kullanım
+
+1. [Releases](https://github.com/ahmtozdmr/iyiPing/releases) sayfasındaki zip'i açıp `iyiPing.exe`'yi çalıştırın.
+2. Excel'de hostname ve IP sütunlarını kopyalayıp programda Ctrl+V'ye basın.
+3. Elle eklemek için üstteki alana `hostname`, `IP`, `hostname,IP` ya da `10.0.0.0/24` yazıp Enter'a basın.
+
+- **Subnet:** /20 ile /32 arası; bütün adresler listeye eklenir.
+- **Renkler:** yeşil erişiliyor, turuncu olası sorunlu, kırmızı erişilemiyor, gri bekliyor.
+- **Göster:** yalnız erişilenleri, erişilemeyenleri ya da olası sorunluları listeler. Olası sorunlu,
+  yanıt veren ama son 20 pingde kaybı olan ya da açık bir portu kapanan cihazdır.
+- **Portlar...:** kontrol edilecek portlar. Standart 20 port hazır gelir; `activemq: 61616` yazarak
+  kendi portunuzu adıyla eklersiniz. Yanıt veren cihazların portlarına dakikada bir bakılır;
+  sağ tıktaki "Portları şimdi kontrol et" beklemeden bakar.
+- **Sütunlar:** sütun ekler, çıkarır. Başlığa basınca sıralar.
+- **Kopyala (Ctrl+C):** seçili satırları, seçim yoksa görünenlerin hepsini Excel'e yapıştırılacak
+  biçimde kopyalar. `00123` gibi adlar bozulmaz.
+- **Dışa aktar...:** görünen listeyi `.xlsx` ya da `.csv` olarak kaydeder.
+- Delete seçili satırları siler. Aynı cihaz ikinci kez eklenmez.
+
+Port kontrolü bağlantı kurup hemen kapatır; büyük bir ağda güvenlik yazılımları bunu port taraması
+sayabilir. İstemezseniz "Portları kontrol et" işaretini kaldırın.
+
+Bir ping 2 saniye, bir port 1 saniye içinde yanıt vermezse başarısız sayılır. Yalnız IPv4.
+Saniyede en çok 1000 ping gönderilir; daha uzun listede aralık kendiliğinden uzar.
+Sütun, port ve aralık seçimleri değişirse exe'nin yanındaki `iyiPing.ini`'ye yazılır; liste saklanmaz.
+
+## Derleme (Linux)
+
+Ping'i gönderen `std/icmp` modülü henüz yayımlanmadı, bu depoda yoktur; o yayımlanana kadar program
+bu kaynaktan derlenemez. Modül `modul/std/icmp.iyi` olarak konur.
+
+`iyi` 0.22.0, `clang`, `lld`, `llvm` ve `mingw-w64-x86-64-dev` ile:
+
+    ./build.sh iyiPing.exe --release -O s
+
+Testler (sonuncusu Python ve openpyxl ister):
+
+    iyi run test/hosts_test.iyi
+    iyi run test/ports_test.iyi
+    iyi run test/config_test.iyi
+    iyi run test/export_test.iyi | python3 test/check_export.py
+
+| Dosya | İçindeki |
+| --- | --- |
+| `main.iyi`, `port_list.iyi` | ana pencere ve portlar penceresi |
+| `win.iyi`, `system.iyi` | Windows çağrıları |
+| `device.iyi`, `column.iyi` | bir cihazın sayaçları ve tablodaki metinleri |
+| `ping.iyi`, `ports.iyi` | pingler ve port kontrolü |
+| `hosts.iyi` | yapıştırılan metni ve subnet'i okuma |
+| `export.iyi` | Excel panosu, xlsx, csv |
+| `config.iyi` | `iyiPing.ini` |
+
+## Lisans
+
+[MIT](LICENSE)

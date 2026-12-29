@@ -1,0 +1,21 @@
+# Tablonun sütunları, ilk açılıştaki sırasıyla.
+
+module column
+
+pub enum Col
+  Name
+  Ip
+  Status
+  Ms
+  Open
+  Closed
+  Good
+  Bad
+  Loss
+  Streak
+  Avg
+  Min
+  Max
+  LastGood
+  LastBad
+end

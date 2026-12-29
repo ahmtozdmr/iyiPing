@@ -1,0 +1,54 @@
+# Exe'nin yanındaki iyiPing.ini: sütunlar, portlar ve aralık. Dosya yoksa ya da bir satırı
+# okunamıyorsa varsayılanlar geçerlidir; yalnız bir ayar değişince yazılır.
+
+module config
+
+import std/text
+import column::{Col}
+import ports::{Port, standard}
+
+pub class Settings
+  property check_ports : Bool = true
+  # Saniye.
+  property every : Int32 = 1
+  property columns : Array(Col)
+  property ports : Array(Port)
+
+  def initialize
+    @columns = Col.values
+    @ports = standard
+  end
+
+  pub def text : String
+    String.build do |b|
+      b << "aralik=" << @every << "\r\n"
+      b << "port_kontrol=" << (@check_ports ? 1 : 0) << "\r\n"
+      b << "sutunlar=" << @columns.map { |c| c.to_s }.join(",") << "\r\n"
+      @ports.each { |p| b << "port=" << (p.on ? 1 : 0) << "," << p.number << "," << p.name << "\r\n" }
+    end
+  end
+
+  pub def read(text : String) : Nil
+    ports = [] of Port
+    text.gsub('\u{FEFF}', ' ').gsub("\r\n", "\n").split('\n').each do |line|
+      pair = line.split('=', 2)
+      next if pair.size < 2
+      value = pair[1].strip
+      case pair[0].strip
+      when "aralik"
+        n = value.to_i?
+        @every = n if n
+      when "port_kontrol" then @check_ports = value != "0"
+      when "sutunlar"
+        names = value.split(',')
+        found = Col.values.select { |c| names.includes?(c.to_s) }
+        @columns = found unless found.empty?
+      when "port"
+        part = value.split(',', 3)
+        n = part.size == 3 ? part[1].to_i? : nil
+        ports << Port.new(part[2], n, part[0] != "0") if n && n > 0 && n < 65536
+      end
+    end
+    @ports = ports unless ports.empty?
+  end
+end

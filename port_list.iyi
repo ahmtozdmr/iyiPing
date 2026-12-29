@@ -1,0 +1,165 @@
+# "Portlar..." penceresi: kontrol edilecek portlar, işaret kutulu bir listede.
+
+@[Unsafe("Win32 denetimleri")]
+module port_list
+
+import std/int
+import std/text
+import ports::{Port, parse_port, standard}
+import win::*
+
+ID_LIST     = 100
+ID_EDIT     = 101
+ID_ADD      =   1 # Enter
+ID_CANCEL   =   2 # Esc
+ID_OK       = 102
+ID_ALL      = 103
+ID_NONE     = 104
+ID_DELETE   = 105
+ID_STANDARD = 106
+
+pub class PortsWindow
+  getter handle : Void* = NULL
+  # Kapanınca: yeni portlar, vazgeçildiyse nil.
+  getter result : Array(Port)? = nil
+  getter closed : Bool = false
+
+  def initialize(owner : Void*, @font : Void*, @dpi : Int32, cls : Array(UInt16), now : Array(Port))
+    @ports = now.dup
+    @edit = NULL
+    @list = NULL
+    title = wide("Kontrol edilecek portlar")
+    r = ::LibWin::RectI.new
+    ::LibWin.GetWindowRect(owner, pointerof(r))
+    # WS_CAPTION | WS_SYSMENU | WS_POPUP; WS_EX_DLGMODALFRAME
+    @handle = ::LibWin.CreateWindowExW(1_u32, cls.to_unsafe, title.to_unsafe, 0x80C80000_u32, r.left + px(120), r.top + px(60), px(430), px(470), owner, 0_u64, ::LibWin.GetModuleHandleW(Pointer(UInt16).new(0_u64)), NULL)
+    tab = 0x10000_u32
+    @edit = make("EDIT", "", tab | 0x80_u32, ID_EDIT, 12, 14, 280, 22, 0x200_u32)
+    send_text(@edit, 0x1501_u32, 1_i64, "activemq: 61616")
+    make("BUTTON", "Ekle", tab | 1_u32, ID_ADD, 300, 12, 105, 26)
+    # LVS_REPORT | LVS_SHOWSELALWAYS
+    @list = make("SysListView32", "", tab | 0x9_u32, ID_LIST, 12, 46, 280, 340, 0x200_u32)
+    # FULLROWSELECT | CHECKBOXES | DOUBLEBUFFER
+    send(@list, 0x1036_u32, 0_i64, 0x10024_i64)
+    list_column(@list, 0, "Ad", px(160), false)
+    list_column(@list, 1, "Port", px(80), true)
+    make("BUTTON", "Tümünü işaretle", tab, ID_ALL, 300, 46, 105, 26)
+    make("BUTTON", "Hiçbiri", tab, ID_NONE, 300, 78, 105, 26)
+    make("BUTTON", "Seçileni sil", tab, ID_DELETE, 300, 110, 105, 26)
+    make("BUTTON", "Standart portlar", tab, ID_STANDARD, 300, 142, 105, 26)
+    make("BUTTON", "Tamam", tab, ID_OK, 180, 398, 105, 28)
+    make("BUTTON", "İptal", tab, ID_CANCEL, 300, 398, 105, 28)
+    fill
+    ::LibWin.ShowWindow(@handle, 1)
+    ::LibWin.SetFocus(@edit)
+  end
+
+  def px(n : Int32) : Int32
+    n * @dpi // 96
+  end
+
+  def make(cls : String, text : String, style : UInt32, id : Int32, x : Int32, y : Int32, w : Int32, h : Int32, ex : UInt32 = 0_u32) : Void*
+    c = control(@handle, @font, cls, text, style, id, ex)
+    ::LibWin.MoveWindow(c, px(x), px(y), px(w), px(h), 1)
+    c
+  end
+
+  def put(row : Int32, column : Int32, text : String) : Nil
+    t = wide(text)
+    item = ::LibWin::LvItem.new
+    item.mask = 1_u32
+    item.item = row
+    item.sub_item = column
+    item.text = t.to_unsafe
+    # LVM_INSERTITEMW, LVM_SETITEMTEXTW
+    send(@list, column == 0 ? 0x104D_u32 : 0x1074_u32, column == 0 ? 0_i64 : row.to_i64, pointerof(item).address.unsafe_to_i64)
+  end
+
+  def check(row : Int32, on : Bool) : Nil
+    item = ::LibWin::LvItem.new
+    item.state = on ? 0x2000_u32 : 0x1000_u32 # LVIS_STATEIMAGEMASK
+    item.state_mask = 0xF000_u32
+    send(@list, 0x102B_u32, row.to_i64, pointerof(item).address.unsafe_to_i64)
+  end
+
+  def fill : Nil
+    send(@list, 0x1009_u32) # LVM_DELETEALLITEMS
+    @ports.each_with_index do |p, i|
+      put(i, 0, p.name)
+      put(i, 1, p.number.to_s)
+      check(i, p.on)
+    end
+  end
+
+  # İşaret kutularını listeye geçirir.
+  def read : Nil
+    @ports = @ports.map_with_index do |p, i|
+      state = send(@list, 0x102C_u32, i.to_i64, 0xF000_i64)
+      Port.new(p.name, p.number, state == 0x2000_i64)
+    end
+  end
+
+  pub def command(id : Int32) : Nil
+    case id
+    when ID_ADD      then add
+    when ID_ALL      then @ports.size.times { |i| check(i, true) }
+    when ID_NONE     then @ports.size.times { |i| check(i, false) }
+    when ID_DELETE   then delete
+    when ID_STANDARD
+      read
+      standard.each { |p| @ports << p unless @ports.any? { |x| x.number == p.number } }
+      fill
+    when ID_OK
+      # Yazılıp Ekle'ye basılmamış port da eklenir.
+      return unless window_text(@edit).strip.empty? || add
+      read
+      close(@ports)
+    when ID_CANCEL then close(nil)
+    end
+  end
+
+  def add : Bool
+    text = window_text(@edit).strip
+    p = parse_port(text)
+    if p.nil?
+      message = wide("Ad ve port numarası yazın, örneğin activemq: 61616")
+      title = wide("iyiPing")
+      ::LibWin.MessageBoxW(@handle, message.to_unsafe, title.to_unsafe, 0x40_u32)
+      ::LibWin.SetFocus(@edit)
+      send(@edit, 0xB1_u32, 0_i64, -1_i64) # EM_SETSEL: hepsi
+      return false
+    end
+    read
+    at = -1
+    @ports.each_with_index { |x, i| at = i if x.number == p.number }
+    if at >= 0
+      # Aynı numara: adı değişir.
+      @ports[at] = Port.new(p.name.empty? ? @ports[at].name : p.name, p.number)
+    else
+      @ports << p
+    end
+    fill
+    send(@list, 0x1013_u32, (at >= 0 ? at : @ports.size - 1).to_i64) # LVM_ENSUREVISIBLE
+    set_text(@edit, "")
+    ::LibWin.SetFocus(@edit)
+    true
+  end
+
+  def delete : Nil
+    read
+    gone = [] of Int32
+    i = -1
+    while (i = send(@list, 0x100C_u32, i.to_i64, 2_i64).to_i32) >= 0
+      gone << i
+    end
+    kept = [] of Port
+    @ports.each_with_index { |p, k| kept << p unless gone.includes?(k) }
+    @ports = kept
+    fill
+  end
+
+  pub def close(result : Array(Port)?) : Nil
+    @result = result
+    @closed = true
+  end
+end

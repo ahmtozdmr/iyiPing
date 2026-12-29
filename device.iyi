@@ -1,0 +1,240 @@
+# Listedeki bir cihaz: sıradaki pingi, port kontrolleri, sayaçları ve tablodaki metinleri.
+
+module device
+
+import std/float
+import std/int
+import column::{Col}
+import hosts::{ip_text}
+import ping::{Answer, ask}
+import ports::{Port}
+import system::{Lookup, clock}
+
+pub TIMEOUT_MS = 2000
+# "Olası sorunlu" için bakılan son ping sayısı.
+RECENT = 20
+
+pub enum Health
+  Waiting
+  Up
+  Trouble
+  Down
+end
+
+pub class Target
+  getter name : String
+  getter ip : UInt32
+  getter serial : Int32
+  property due : Int64 = 0_i64
+  property chosen : Bool = false
+  # Listeden silindi.
+  property gone : Bool = false
+  # Sıradaki port turu ve bu turdan beklenen sonuç sayısı.
+  property ports_due : Int64 = 0_i64
+  property ports_left : Int32 = 0
+  @asking : Bool = false
+  @lookup : Lookup? = nil
+  @last : Answer? = nil
+  @good : Int32 = 0
+  @bad : Int32 = 0
+  @streak : Int32 = 0
+  # Son pingler, en yenisi en sağdaki bit; 1: yanıtsız.
+  @recent : UInt32 = 0_u32
+  @total_ms : Int64 = 0_i64
+  @min : Int32 = 0
+  @max : Int32 = 0
+  @last_good : String = ""
+  @last_bad : String = ""
+  @unknown : Bool = false
+  @open : Array(Int32) = [] of Int32
+  @closed : Array(Int32) = [] of Int32
+  # Açıkken bir kez yanıt vermeyen portlar: kapandı denmeden bir daha bakılır.
+  @doubt : Array(Int32) = [] of Int32
+  @scanned : Bool = false
+
+  @@count = 0
+
+  def initialize(@name : String, @ip : UInt32)
+    @@count += 1
+    @serial = @@count
+  end
+
+  pub def busy? : Bool
+    @asking || !@lookup.nil?
+  end
+
+  pub def start(group : IyiGroup, now : Int64, every : Int32) : Nil
+    @due = now + every
+    if @ip == 0
+      @lookup = Lookup.new(@name)
+    else
+      @asking = true
+      ask(group, @serial, ip_text(@ip), TIMEOUT_MS)
+    end
+  end
+
+  # Ad çözümü sürüyorsa bakar. true: ekranda bir şey değişti.
+  pub def poll : Bool
+    if l = @lookup
+      return false unless l.poll
+      @lookup = nil
+      @ip = l.ip
+      @unknown = @ip == 0
+      if @unknown
+        failed
+      else
+        @due = 0_i64
+      end
+      return true
+    end
+    false
+  end
+
+  # Bu cihazın ping sonucu.
+  pub def take(r : Answer) : Nil
+    @asking = false
+    @last = r
+    if r.ok?
+      # Uzun süre yanıtsız kaldıysa portlarına hemen yeniden bakılır.
+      @ports_due = 0_i64 if @streak > 2
+      @min = r.ms if @good == 0 || r.ms < @min
+      @max = r.ms if @good == 0 || r.ms > @max
+      @good += 1
+      @streak = 0
+      @recent = @recent << 1
+      @total_ms += r.ms
+      @last_good = clock
+    else
+      failed
+    end
+  end
+
+  def failed : Nil
+    @bad += 1
+    @streak += 1
+    @recent = (@recent << 1) | 1_u32
+    @last_bad = clock
+  end
+
+  # Ad sorgusu sürüyorsa cihaz silinse de belleği Windows'undur.
+  pub def looking? : Bool
+    !@lookup.nil?
+  end
+
+  # Bir portun sonucu. true: kapandı demeden önce bir kez daha sorulmalı.
+  pub def port(number : Int32, open : Bool) : Bool
+    if open
+      @doubt.delete(number)
+      @closed.delete(number)
+      unless @open.includes?(number)
+        @open << number
+        @open = @open.sorted
+      end
+    elsif @open.includes?(number)
+      unless @doubt.includes?(number)
+        @doubt << number
+        return true
+      end
+      @doubt.delete(number)
+      @open.delete(number)
+      @closed << number
+      @closed = @closed.sorted
+    end
+    @ports_left -= 1
+    @scanned = true if @ports_left <= 0
+    false
+  end
+
+  # Kontrol edilen portlar değişti: listede olmayanlar unutulur, tur baştan başlar.
+  pub def keep_ports(numbers : Array(Int32)) : Nil
+    @open = @open.select { |n| numbers.includes?(n) }
+    @closed = @closed.select { |n| numbers.includes?(n) }
+    @doubt.clear
+    @scanned = false
+    @ports_due = 0_i64
+    @ports_left = 0
+  end
+
+  pub def health : Health
+    return Health::Down if @unknown
+    r = @last
+    return Health::Waiting if r.nil?
+    return Health::Down unless r.ok?
+    lossy? || !@closed.empty? ? Health::Trouble : Health::Up
+  end
+
+  def lossy? : Bool
+    @recent & ((1_u32 << RECENT) - 1_u32) != 0
+  end
+
+  pub def reset : Nil
+    @last = nil
+    @unknown = false
+    @good = 0
+    @bad = 0
+    @streak = 0
+    @recent = 0_u32
+    @total_ms = 0_i64
+    @last_good = ""
+    @last_bad = ""
+    @closed.clear
+    @doubt.clear
+    @due = 0_i64
+  end
+
+  def status : String
+    return "Ad çözülemedi" if @unknown
+    r = @last
+    return "Bekliyor" if r.nil?
+    return r.text unless r.ok?
+    return "Erişiliyor, port kapandı" unless @closed.empty?
+    lossy? ? "Erişiliyor, kayıp var" : "Erişiliyor"
+  end
+
+  def listed(numbers : Array(Int32), known : Array(Port)) : String
+    numbers.map { |n| (p = known.find { |x| x.number == n }) ? p.text : n.to_s }.join(", ")
+  end
+
+  pub def cell(c : Col, known : Array(Port)) : String
+    r = @last
+    case c
+    in Col::Name     then @name
+    in Col::Ip       then @ip == 0 ? "" : ip_text(@ip)
+    in Col::Status   then status
+    in Col::Ms       then r && r.ok? ? r.ms.to_s : ""
+    in Col::Open     then @open.empty? ? (@scanned ? "Yok" : "") : listed(@open, known)
+    in Col::Closed   then listed(@closed, known)
+    in Col::Good     then @good.to_s
+    in Col::Bad      then @bad.to_s
+    in Col::Loss     then @good + @bad > 0 ? number(Col::Loss).round.to_i.to_s : ""
+    in Col::Streak   then @streak.to_s
+    in Col::Avg      then @good > 0 ? number(Col::Avg).round.to_i.to_s : ""
+    in Col::Min      then @good > 0 ? @min.to_s : ""
+    in Col::Max      then @good > 0 ? @max.to_s : ""
+    in Col::LastGood then @last_good
+    in Col::LastBad  then @last_bad
+    end
+  end
+
+  # Sıralama değeri; metinle sıralanan sütunlarda 0.
+  pub def number(c : Col) : Float64
+    r = @last
+    all = @good + @bad
+    none = 1.0e9
+    case c
+    when Col::Ip     then @ip.to_f64
+    when Col::Status then health.value.to_f64
+    when Col::Ms     then r && r.ok? ? r.ms.to_f64 : none
+    when Col::Open   then -@open.size.to_f64
+    when Col::Closed then -@closed.size.to_f64
+    when Col::Good   then @good.to_f64
+    when Col::Bad    then @bad.to_f64
+    when Col::Loss   then all > 0 ? @bad * 100.0 / all : -1.0
+    when Col::Streak then @streak.to_f64
+    when Col::Avg    then @good > 0 ? @total_ms.to_f64 / @good : none
+    when Col::Min    then @good > 0 ? @min.to_f64 : none
+    when Col::Max    then @good > 0 ? @max.to_f64 : none
+    else                  0.0
+    end
+  end
+end

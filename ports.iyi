@@ -1,0 +1,73 @@
+# TCP port kontrolü: std/socket ile bağlanır, bağlanınca hemen kapatır. Her kontrol kendi
+# görevinde bekler; sonuçlar arayüzün boşalttığı ortak bir kuyruğa düşer.
+
+module ports
+
+import std/list::{List}
+import std/mutex::{Mutex}
+import std/socket::{IyiSocket, SocketError}
+import std/text
+
+pub struct Port
+  getter name : String
+  getter number : Int32
+  getter on : Bool
+
+  def initialize(@name : String, @number : Int32, @on : Bool = true)
+  end
+
+  # "activemq:61616"; adsızsa "61616".
+  pub def text : String
+    @name.empty? ? @number.to_s : "#{@name}:#{@number}"
+  end
+end
+
+pub def standard : Array(Port)
+  [
+    Port.new("FTP", 21), Port.new("SSH", 22), Port.new("Telnet", 23), Port.new("SMTP", 25),
+    Port.new("DNS", 53), Port.new("HTTP", 80), Port.new("RPC", 135), Port.new("NetBIOS", 139),
+    Port.new("LDAP", 389), Port.new("HTTPS", 443), Port.new("SMB", 445), Port.new("MSSQL", 1433),
+    Port.new("Oracle", 1521), Port.new("MySQL", 3306), Port.new("RDP", 3389), Port.new("PostgreSQL", 5432),
+    Port.new("VNC", 5900), Port.new("WinRM", 5985), Port.new("HTTP-Alt", 8080), Port.new("HTTPS-Alt", 8443),
+  ]
+end
+
+# "activemq: 61616", "activemq 61616" ya da "61616".
+pub def parse_port(s : String) : Port?
+  words = s.gsub(':', ' ').gsub('=', ' ').gsub('\t', ' ').gsub(',', ' ').gsub(';', ' ').split(' ').reject { |w| w.empty? }
+  return nil if words.empty?
+  digits = words[words.size - 1]
+  n = digits.to_i?
+  return nil if n.nil? || n < 1 || n > 65535
+  Port.new(words.first(words.size - 1).join(" "), n)
+end
+
+pub struct PortAnswer
+  # Target#serial.
+  getter serial : Int32
+  getter port : Int32
+  getter open : Bool
+
+  def initialize(@serial : Int32, @port : Int32, @open : Bool)
+  end
+end
+
+PORT_TIMEOUT_MS = 1000
+PORT_ANSWERS    = Mutex.new { [] of PortAnswer }
+
+pub def ask_port(group : IyiGroup, serial : Int32, ip : String, port : Int32) : Nil
+  group.spawn(unit: :new) do
+    got = IyiSocket.connect(ip, port, timeout_ms: PORT_TIMEOUT_MS)
+    open = got.is_a?(IyiSocket)
+    got.close if got.is_a?(IyiSocket)
+    PORT_ANSWERS.lock { |list| list << PortAnswer.new(serial, port, open) }
+    nil
+  end
+  nil
+end
+
+# Son çağrıdan beri gelen sonuçlar.
+pub def port_answers : Array(PortAnswer)
+  taken = PORT_ANSWERS.get { |list| copy = list.dup; list.clear; List(PortAnswer).new(copy) }
+  taken.is_a?(List(PortAnswer)) ? taken.to_a : [] of PortAnswer
+end

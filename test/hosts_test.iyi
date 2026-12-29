@@ -1,0 +1,40 @@
+module test/hosts_test
+
+import hosts::{parse, ipv4, ip_text, bad_ip?, subnet}
+
+def show(s : String) : String
+  parse(s).map { |e| "#{e.name}=#{e.ip}" }.join("|")
+end
+
+def expect(got : String, want : String) : Nil
+  if got != want
+    puts "HATA: #{got} beklenen #{want}"
+    exit 1
+  end
+end
+
+expect show("srv1\t10.0.0.1\r\nsrv2\t10.0.0.2\r\n"), "srv1=10.0.0.1|srv2=10.0.0.2"
+expect show("srv1,10.0.0.1\nsrv2, 10.0.0.2"), "srv1=10.0.0.1|srv2=10.0.0.2"
+expect show("srv1;10.0.0.1"), "srv1=10.0.0.1"
+expect show("10.0.0.1\tsrv1"), "srv1=10.0.0.1"
+expect show("Hostname\tIP Adresi\nsrv1\t10.0.0.1"), "srv1=10.0.0.1"
+expect show("google.com\n8.8.8.8\n\n  \n"), "google.com=|=8.8.8.8"
+expect show("srv1\t"), "srv1="
+expect show("\"srv 1\"\t10.0.0.1 "), "srv 1=10.0.0.1"
+expect show("srv1\t10.0.0.300"), "10.0.0.300="
+expect show(""), ""
+expect show("srv1 10.0.0.1"), "srv1=10.0.0.1"
+expect show("10.0.0.1  srv1"), "srv1=10.0.0.1"
+expect show("srv 1"), "srv 1="
+expect "#{bad_ip?("10.0.0.300")} #{bad_ip?("10.0.0.3")} #{bad_ip?("srv1")}", "true false false"
+expect ipv4("1.2.3").inspect, "nil"
+expect ip_text(ipv4("192.168.1.20") || 0_u32), "192.168.1.20"
+expect show("10.0.0.9/30"), "=10.0.0.9|=10.0.0.10"
+expect show("ofis 10.0.0.0/30"), "ofis=10.0.0.1|ofis=10.0.0.2"
+expect show("10.0.0.0/31"), "=10.0.0.0|=10.0.0.1"
+expect show("10.0.0.7/32"), "=10.0.0.7"
+expect show("Host adı\tIP\tDurum\nsrv1\t10.0.0.1\tErişiliyor"), "srv1=10.0.0.1"
+expect (subnet("10.1.0.0/24") || [] of String).size.to_s, "254"
+expect (subnet("255.255.255.0/20") || [] of String).size.to_s, "4094"
+expect "#{bad_ip?("10.0.0.0/8")} #{bad_ip?("10.0.0.0/24")} #{bad_ip?("10.0.0.0/33")}", "true false true"
+puts "hosts ok"

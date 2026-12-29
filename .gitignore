@@ -1,0 +1,4 @@
+# std/icmp yayımlanana kadar depoya girmez.
+/modul/
+*.exe
+*.zip

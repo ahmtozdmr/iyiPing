@@ -1,0 +1,409 @@
+# Windows'un hazır arayüzü: yalnız bu programın kullandığı işlevler ve sabitler.
+
+@[Unsafe("Win32 pencere, denetim ve pano işlevlerini bağlar")]
+module win
+
+import std/int
+
+@[Link("user32")]
+@[Link("gdi32")]
+@[Link("kernel32")]
+@[Link("comctl32")]
+@[Link("comdlg32")]
+lib ::LibWin
+  struct WndClassExW
+    cb_size : UInt32
+    style : UInt32
+    wnd_proc : (Void*, UInt32, UInt64, Int64) -> Int64
+    cls_extra : Int32
+    wnd_extra : Int32
+    instance : Void*
+    icon : Void*
+    cursor : Void*
+    background : Void*
+    menu_name : UInt16*
+    class_name : UInt16*
+    icon_sm : Void*
+  end
+
+  struct Msg
+    hwnd : Void*
+    message : UInt32
+    wparam : UInt64
+    lparam : Int64
+    time : UInt32
+    x : Int32
+    y : Int32
+    private : UInt32
+  end
+
+  struct RectI
+    left : Int32
+    top : Int32
+    right : Int32
+    bottom : Int32
+  end
+
+  struct LvColumn
+    mask : UInt32
+    fmt : Int32
+    cx : Int32
+    text : UInt16*
+    text_max : Int32
+    sub_item : Int32
+    image : Int32
+    order : Int32
+    min : Int32
+    default : Int32
+    ideal : Int32
+  end
+
+  struct LvItem
+    mask : UInt32
+    item : Int32
+    sub_item : Int32
+    state : UInt32
+    state_mask : UInt32
+    text : UInt16*
+    text_max : Int32
+    image : Int32
+    lparam : Int64
+    indent : Int32
+    group : Int32
+    columns : UInt32
+    puc : Void*
+    pi : Void*
+    group_index : Int32
+  end
+
+  struct HdItem
+    mask : UInt32
+    cxy : Int32
+    text : UInt16*
+    bitmap : Void*
+    text_max : Int32
+    fmt : Int32
+    lparam : Int64
+    image : Int32
+    order : Int32
+    type : UInt32
+    filter : Void*
+    state : UInt32
+  end
+
+  struct NmHdr
+    from : Void*
+    id : UInt64
+    code : Int32
+  end
+
+  struct NmDispInfo
+    hdr : NmHdr
+    item : LvItem
+  end
+
+  struct NmListView
+    hdr : NmHdr
+    item : Int32
+    sub_item : Int32
+  end
+
+  # NMLVCUSTOMDRAW'ın baştaki alanları.
+  struct NmDraw
+    hdr : NmHdr
+    stage : UInt32
+    hdc : Void*
+    rc : RectI
+    item : UInt64
+    state : UInt32
+    lparam : Int64
+    text_color : UInt32
+    back_color : UInt32
+    sub_item : Int32
+  end
+
+  # OPENFILENAMEW.
+  struct SaveName
+    size : UInt32
+    owner : Void*
+    instance : Void*
+    filter : UInt16*
+    custom : UInt16*
+    custom_max : UInt32
+    filter_index : UInt32
+    file : UInt16*
+    file_max : UInt32
+    title_out : UInt16*
+    title_max : UInt32
+    folder : UInt16*
+    title : UInt16*
+    flags : UInt32
+    file_offset : UInt16
+    extension_offset : UInt16
+    extension : UInt16*
+    data : Int64
+    hook : Void*
+    template : UInt16*
+    reserved : Void*
+    reserved2 : UInt32
+    flags_ex : UInt32
+  end
+
+  struct PointI
+    x : Int32
+    y : Int32
+  end
+
+  struct InitControls
+    size : UInt32
+    classes : UInt32
+  end
+
+  fun GetSaveFileNameW(name : SaveName*) : Int32
+  fun EnableWindow(hwnd : Void*, on : Int32) : Int32
+  fun InvalidateRect(hwnd : Void*, r : Void*, erase : Int32) : Int32
+  fun DestroyWindow(hwnd : Void*) : Int32
+  fun CreatePopupMenu : Void*
+  fun AppendMenuW(menu : Void*, flags : UInt32, id : UInt64, text : UInt16*) : Int32
+  fun TrackPopupMenu(menu : Void*, flags : UInt32, x : Int32, y : Int32, reserved : Int32, hwnd : Void*, rect : Void*) : Int32
+  fun DestroyMenu(menu : Void*) : Int32
+  fun GetCursorPos(p : PointI*) : Int32
+  fun RegisterClipboardFormatW(name : UInt16*) : UInt32
+  fun MessageBoxW(hwnd : Void*, text : UInt16*, title : UInt16*, flags : UInt32) : Int32
+  fun CreateFileW(name : UInt16*, access : Int32, share : Int32, security : Void*, disposition : Int32, flags : Int32, template : Void*) : Void*
+  fun ReadFile(handle : Void*, buffer : Void*, number_of_bytes_to_read : Int32, number_of_bytes_read : Int32*, overlapped : Void*) : Int32
+  fun WriteFile(handle : Void*, buffer : Void*, number_of_bytes_to_write : Int32, number_of_bytes_written : Int32*, overlapped : Void*) : Int32
+  fun CloseHandle(handle : Void*) : Int32
+  fun GetModuleFileNameW(handle : Void*, buffer : UInt16*, size : Int32) : Int32
+  fun GetModuleHandleW(name : UInt16*) : Void*
+  fun LoadCursorW(instance : Void*, name : UInt64) : Void*
+  fun LoadIconW(instance : Void*, name : UInt64) : Void*
+  fun RegisterClassExW(wc : WndClassExW*) : UInt16
+  fun CreateWindowExW(ex : UInt32, cls : UInt16*, title : UInt16*, style : UInt32, x : Int32, y : Int32, w : Int32, h : Int32, parent : Void*, menu : UInt64, instance : Void*, param : Void*) : Void*
+  fun DefWindowProcW(hwnd : Void*, msg : UInt32, wp : UInt64, lp : Int64) : Int64
+  fun ShowWindow(hwnd : Void*, cmd : Int32) : Int32
+  fun MoveWindow(hwnd : Void*, x : Int32, y : Int32, w : Int32, h : Int32, repaint : Int32) : Int32
+  fun GetClientRect(hwnd : Void*, r : RectI*) : Int32
+  fun GetWindowRect(hwnd : Void*, r : RectI*) : Int32
+  fun SendMessageW(hwnd : Void*, msg : UInt32, wp : UInt64, lp : Int64) : Int64
+  fun SetWindowTextW(hwnd : Void*, text : UInt16*) : Int32
+  fun GetWindowTextW(hwnd : Void*, text : UInt16*, max : Int32) : Int32
+  fun SetTimer(hwnd : Void*, id : UInt64, ms : UInt32, fn : Void*) : UInt64
+  fun PostQuitMessage(code : Int32) : Void
+  fun GetMessageW(msg : Msg*, hwnd : Void*, first : UInt32, last : UInt32) : Int32
+  fun IsDialogMessageW(hwnd : Void*, msg : Msg*) : Int32
+  fun TranslateMessage(msg : Msg*) : Int32
+  fun DispatchMessageW(msg : Msg*) : Int64
+  fun GetKeyState(key : Int32) : Int16
+  fun GetFocus : Void*
+  fun SetFocus(hwnd : Void*) : Void*
+  fun GetDpiForSystem : UInt32
+  fun CreateFontW(h : Int32, w : Int32, esc : Int32, orient : Int32, weight : Int32, italic : UInt32, underline : UInt32, strike : UInt32, charset : UInt32, out : UInt32, clip : UInt32, quality : UInt32, pitch : UInt32, face : UInt16*) : Void*
+  fun InitCommonControlsEx(c : InitControls*) : Int32
+  fun OpenClipboard(hwnd : Void*) : Int32
+  fun CloseClipboard : Int32
+  fun EmptyClipboard : Int32
+  fun GetClipboardData(format : UInt32) : Void*
+  fun SetClipboardData(format : UInt32, mem : Void*) : Void*
+  fun GlobalAlloc(flags : UInt32, bytes : UInt64) : Void*
+  fun GlobalLock(mem : Void*) : Void*
+  fun GlobalUnlock(mem : Void*) : Int32
+end
+
+pub NULL = Pointer(Void).new(0_u64)
+
+# NUL ile biten UTF-16.
+pub def wide(s : String) : Array(UInt16)
+  a = [] of UInt16
+  s.each_char do |c|
+    cp = c.ord
+    if cp >= 0x10000
+      cp -= 0x10000
+      a << (0xD800 + (cp >> 10)).to_u16
+      a << (0xDC00 + (cp & 0x3FF)).to_u16
+    else
+      a << cp.to_u16
+    end
+  end
+  a << 0_u16
+  a
+end
+
+pub def from_wide(p : UInt16*) : String
+  String.build do |b|
+    i = 0
+    while (u = p[i].to_i32) != 0
+      i += 1
+      if u >= 0xD800 && u <= 0xDBFF && p[i] >= 0xDC00_u16 && p[i] <= 0xDFFF_u16
+        b << (0x10000 + ((u - 0xD800) << 10) + (p[i].to_i32 - 0xDC00)).chr
+        i += 1
+      elsif u >= 0xD800 && u <= 0xDFFF
+        b << '?'
+      else
+        b << u.chr
+      end
+    end
+  end
+end
+
+pub def send(h : Void*, msg : UInt32, wp : Int64 = 0_i64, lp : Int64 = 0_i64) : Int64
+  ::LibWin.SendMessageW(h, msg, wp.unsafe_to_u64, lp)
+end
+
+pub def set_text(h : Void*, s : String) : Nil
+  t = wide(s)
+  ::LibWin.SetWindowTextW(h, t.to_unsafe)
+end
+
+# Metni wp'siz isteyen iletiler: LB/CB_ADDSTRING, EM_SETCUEBANNER.
+pub def send_text(h : Void*, msg : UInt32, wp : Int64, s : String) : Int64
+  t = wide(s)
+  send(h, msg, wp, t.to_unsafe.address.unsafe_to_i64)
+end
+
+pub def window_text(h : Void*) : String
+  room = Array(UInt16).new(1024, 0_u16)
+  ::LibWin.GetWindowTextW(h, room.to_unsafe, 1024)
+  from_wide(room.to_unsafe)
+end
+
+CF_UNICODETEXT = 13_u32
+
+pub def clipboard(owner : Void*) : String
+  return "" if ::LibWin.OpenClipboard(owner) == 0
+  text = ""
+  mem = ::LibWin.GetClipboardData(CF_UNICODETEXT)
+  if mem.address != 0
+    p = ::LibWin.GlobalLock(mem)
+    text = from_wide(p.as(UInt16*)) if p.address != 0
+    ::LibWin.GlobalUnlock(mem)
+  end
+  ::LibWin.CloseClipboard
+  text
+end
+
+# Metin, yanında Excel'in biçimiyle okuduğu HTML.
+pub def set_clipboard(owner : Void*, text : String, html : String? = nil) : Bool
+  units = wide(text)
+  return false if ::LibWin.OpenClipboard(owner) == 0
+  ::LibWin.EmptyClipboard
+  mem = ::LibWin.GlobalAlloc(2_u32, units.size.to_u64 * 2)
+  p = ::LibWin.GlobalLock(mem).as(UInt16*)
+  units.each_with_index { |u, i| p[i] = u }
+  ::LibWin.GlobalUnlock(mem)
+  ok = ::LibWin.SetClipboardData(CF_UNICODETEXT, mem).address != 0
+  if html
+    name = wide("HTML Format")
+    mem = ::LibWin.GlobalAlloc(2_u32, html.bytesize.to_u64 + 1)
+    q = ::LibWin.GlobalLock(mem).as(UInt8*)
+    q.copy_from(html.to_unsafe, html.bytesize)
+    q[html.bytesize] = 0_u8
+    ::LibWin.GlobalUnlock(mem)
+    ::LibWin.SetClipboardData(::LibWin.RegisterClipboardFormatW(name.to_unsafe), mem)
+  end
+  ::LibWin.CloseClipboard
+  ok
+end
+
+INVALID = 0xFFFFFFFFFFFFFFFF_u64
+
+pub def write_file(path : String, data : UInt8*, size : Int32) : Bool
+  name = wide(path)
+  # GENERIC_WRITE, CREATE_ALWAYS
+  h = ::LibWin.CreateFileW(name.to_unsafe, 0x40000000, 0, NULL, 2, 0x80, NULL)
+  return false if h.address == INVALID
+  done = 0
+  ok = ::LibWin.WriteFile(h, data.as(Void*), size, pointerof(done), NULL) != 0
+  ::LibWin.CloseHandle(h)
+  ok && done == size
+end
+
+# Küçük bir metin dosyası; yoksa "".
+pub def read_file(path : String) : String
+  name = wide(path)
+  h = ::LibWin.CreateFileW(name.to_unsafe, -2147483648, 1, NULL, 3, 0x80, NULL)
+  return "" if h.address == INVALID
+  room = Array(UInt8).new(65536, 0_u8)
+  done = 0
+  ::LibWin.ReadFile(h, room.to_unsafe.as(Void*), 65536, pointerof(done), NULL)
+  ::LibWin.CloseHandle(h)
+  String.new(room, 0, done)
+end
+
+# Exe'nin bulunduğu klasör, sonunda "\\" ile.
+pub def program_folder : String
+  room = Array(UInt16).new(1024, 0_u16)
+  ::LibWin.GetModuleFileNameW(NULL, room.to_unsafe, 1024)
+  path = from_wide(room.to_unsafe)
+  at = -1
+  i = 0
+  path.each_char do |c|
+    at = i if c == '\\'
+    i += 1
+  end
+  path[0, at + 1]
+end
+
+# Kaydetme penceresi; vazgeçilirse nil.
+pub def ask_save(owner : Void*, name : String) : String?
+  room = Array(UInt16).new(1024, 0_u16)
+  wide(name).each_with_index { |u, i| room[i] = u }
+  filter = wide("Excel çalışma kitabı (*.xlsx)\u{0}*.xlsx\u{0}CSV (*.csv)\u{0}*.csv\u{0}")
+  extension = wide("xlsx")
+  s = ::LibWin::SaveName.new
+  s.size = sizeof(::LibWin::SaveName).to_u32
+  s.owner = owner
+  s.filter = filter.to_unsafe
+  s.filter_index = 1_u32
+  s.file = room.to_unsafe
+  s.file_max = 1024_u32
+  s.extension = extension.to_unsafe
+  s.flags = 0x8080A_u32 | 0x800_u32 # EXPLORER, OVERWRITEPROMPT, NOCHANGEDIR, PATHMUSTEXIST
+  return nil if ::LibWin.GetSaveFileNameW(pointerof(s)) == 0
+  path = from_wide(room.to_unsafe)
+  # Uzantısı yazılmamışsa seçilen türünki.
+  dot = path.downcase.ends_with?(".xlsx") || path.downcase.ends_with?(".csv")
+  dot ? path : path + (s.filter_index == 2_u32 ? ".csv" : ".xlsx")
+end
+
+pub class Menu
+  def initialize
+    @menu = ::LibWin.CreatePopupMenu
+  end
+
+  pub def add(id : Int32, text : String, checked : Bool = false, enabled : Bool = true) : Nil
+    t = wide(text)
+    ::LibWin.AppendMenuW(@menu, (checked ? 8_u32 : 0_u32) | (enabled ? 0_u32 : 1_u32), id.to_u64, t.to_unsafe)
+  end
+
+  pub def line : Nil
+    ::LibWin.AppendMenuW(@menu, 0x800_u32, 0_u64, Pointer(UInt16).new(0_u64))
+  end
+
+  # Seçilenin numarası, 0: hiçbiri.
+  pub def show(owner : Void*, x : Int32, y : Int32) : Int32
+    got = ::LibWin.TrackPopupMenu(@menu, 0x102_u32, x, y, 0, owner, NULL) # RETURNCMD | RIGHTBUTTON
+    ::LibWin.DestroyMenu(@menu)
+    got
+  end
+end
+
+# Bir pencerenin denetimleri: hepsi aynı yazı tipiyle.
+pub def control(parent : Void*, font : Void*, cls : String, text : String, style : UInt32, id : Int32, ex : UInt32 = 0_u32) : Void*
+  c = wide(cls)
+  t = wide(text)
+  # WS_CHILD | WS_VISIBLE
+  h = ::LibWin.CreateWindowExW(ex, c.to_unsafe, t.to_unsafe, 0x50000000_u32 | style, 0, 0, 10, 10, parent, id.to_u64, ::LibWin.GetModuleHandleW(Pointer(UInt16).new(0_u64)), NULL)
+  send(h, 0x30_u32, font.address.unsafe_to_i64, 1_i64) # WM_SETFONT
+  h
+end
+
+pub def list_column(list : Void*, i : Int32, title : String, width : Int32, right : Bool) : Nil
+  text = wide(title)
+  col = ::LibWin::LvColumn.new
+  col.mask = 7_u32
+  col.fmt = right ? 1 : 0
+  col.cx = width
+  col.text = text.to_unsafe
+  send(list, 0x1061_u32, i.to_i64, pointerof(col).address.unsafe_to_i64)
+end

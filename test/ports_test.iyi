@@ -1,0 +1,25 @@
+module test/ports_test
+
+import ports::{parse_port, standard}
+
+def show(s : String) : String
+  (p = parse_port(s)) ? p.text : "yok"
+end
+
+def expect(got : String, want : String) : Nil
+  if got != want
+    puts "HATA: #{got} beklenen #{want}"
+    exit 1
+  end
+end
+
+expect show("activemq: 61616"), "activemq:61616"
+expect show("activemq:61616"), "activemq:61616"
+expect show("Active MQ 61616"), "Active MQ:61616"
+expect show(" 8161 "), "8161"
+expect show("activemq"), "yok"
+expect show("x: 70000"), "yok"
+expect show("x: 0"), "yok"
+expect show(""), "yok"
+expect standard.size.to_s, "20"
+puts "ports ok"

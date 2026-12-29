@@ -1,0 +1,88 @@
+# Windows'un ad çözümü (ws2_32.dll), beklemeden: sorgu başlar, bittiği `poll` ile sorulur.
+# Hosts dosyası, DNS ve etki alanındaki kısa adlar da böylece çözülür. Bir de saat.
+
+@[Unsafe("Windows, GetAddrInfoExW tamponlarına sonradan yazar")]
+module system
+
+@[Link("ws2_32")]
+lib ::LibResolve
+  fun WSAStartup(version : UInt16, data : Void*) : Int32
+  fun GetAddrInfoExW(name : UInt16*, service : UInt16*, space : UInt32, provider : Void*, hints : Void*, result : Void**, timeout : Void*, overlapped : Void*, routine : Void*, handle : Void**) : Int32
+  fun GetAddrInfoExOverlappedResult(overlapped : Void*) : Int32
+  fun FreeAddrInfoExW(info : Void*) : Void
+end
+
+@[Link("kernel32")]
+lib ::LibEvents
+  fun CreateEventW(attributes : Void*, manual : Int32, initial : Int32, name : UInt16*) : Void*
+  fun WaitForSingleObject(handle : Void*, ms : Int32) : Int32
+  fun CloseHandle(handle : Void*) : Int32
+  fun GlobalAlloc(flags : UInt32, bytes : UInt64) : Void*
+  fun GlobalFree(mem : Void*) : Void*
+  fun GetLocalTime(time : Void*) : Void
+  fun GetTickCount64 : UInt64
+end
+
+NONE = Pointer(Void).new(0_u64)
+
+WSA_IO_PENDING = 997
+
+# Bir adın IPv4 adresi, Windows'un bildiği her yoldan (hosts dosyası, DNS, etki alanı).
+pub class Lookup
+  # OVERLAPPED 0, hints 64, sonuç 136, iptal tutamacı 144, ad 160.
+  @@started = false
+  getter ip : UInt32 = 0_u32
+
+  def initialize(name : String)
+    unless @@started
+      @@started = true
+      data = ::LibEvents.GlobalAlloc(0x40_u32, 512_u64)
+      ::LibResolve.WSAStartup(0x0202_u16, data)
+      ::LibEvents.GlobalFree(data)
+    end
+    units = [] of UInt16
+    name.each_char { |c| units << (c.ord > 0xFFFF ? 0xFFFD_u16 : c.ord.to_u16) }
+    @mem = ::LibEvents.GlobalAlloc(0x40_u32, 162_u64 + units.size.to_u64 * 2).as(UInt8*)
+    @event = ::LibEvents.CreateEventW(NONE, 1, 0, Pointer(UInt16).new(0_u64))
+    text = (@mem + 160).as(UInt16*)
+    units.each_with_index { |u, i| text[i] = u }
+    (@mem + 24).as(Void**).value = @event
+    (@mem + 68).as(Int32*).value = 2 # AF_INET
+    @result = ::LibResolve.GetAddrInfoExW(text, Pointer(UInt16).new(0_u64), 0_u32, NONE, (@mem + 64).as(Void*), (@mem + 136).as(Void**), NONE, @mem.as(Void*), NONE, (@mem + 144).as(Void**))
+  end
+
+  # Bitti mi? true dedikten sonra `ip` hazırdır (0: bulunamadı) ve bir daha sorulmaz.
+  pub def poll : Bool
+    if @result == WSA_IO_PENDING
+      return false unless ::LibEvents.WaitForSingleObject(@event, 0) == 0
+      @result = ::LibResolve.GetAddrInfoExOverlappedResult(@mem.as(Void*))
+    end
+    info = (@mem + 136).as(Void**).value
+    if info.address != 0
+      if @result == 0
+        # ADDRINFOEXW.ai_addr 32'de; SOCKADDR_IN'in adresi 4'te.
+        a = (info.as(UInt8*) + 32).as(UInt8**).value + 4
+        @ip = (a[0].to_u32 << 24) | (a[1].to_u32 << 16) | (a[2].to_u32 << 8) | a[3].to_u32
+      end
+      ::LibResolve.FreeAddrInfoExW(info)
+    end
+    ::LibEvents.CloseHandle(@event)
+    ::LibEvents.GlobalFree(@mem.as(Void*))
+    true
+  end
+end
+
+# Yerel saat, "14:03:27".
+pub def clock : String
+  m = ::LibEvents.GlobalAlloc(0x40_u32, 16_u64)
+  ::LibEvents.GetLocalTime(m)
+  t = m.as(UInt16*)
+  s = [t[4], t[5], t[6]].map { |n| n < 10 ? "0#{n}" : n.to_s }.join(":")
+  ::LibEvents.GlobalFree(m)
+  s
+end
+
+# Açılıştan beri milisaniye.
+pub def ticks : Int64
+  ::LibEvents.GetTickCount64.to_i64
+end

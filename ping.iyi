@@ -1,0 +1,57 @@
+# std/icmp ile ping: her istek kendi görevinde bekler, sonuçlar arayüzün zamanlayıcısının
+# boşalttığı ortak bir kuyruğa düşer.
+
+module ping
+
+import std/list::{List}
+import std/icmp::{Icmp, PingReply}
+import std/mutex::{Mutex}
+import std/socket::{SocketError}
+
+pub struct Answer
+  # Pingi isteyen cihaz (Target#serial).
+  getter serial : Int32
+  # Yanıt süresi; yanıt gelmediyse -1.
+  getter ms : Int32
+  getter text : String
+
+  def initialize(@serial : Int32, @ms : Int32, @text : String)
+  end
+
+  pub def ok? : Bool
+    @ms >= 0
+  end
+end
+
+ANSWERS = Mutex.new { [] of Answer }
+
+pub def ask(group : IyiGroup, serial : Int32, ip : String, timeout_ms : Int32) : Nil
+  group.spawn(unit: :new) do
+    answer = read(serial, Icmp.ping(ip, timeout_ms: timeout_ms))
+    ANSWERS.lock { |list| list << answer } if answer
+    nil
+  end
+  nil
+end
+
+def read(serial : Int32, reply : PingReply | SocketError | Cancelled) : Answer?
+  case reply
+  in PingReply   then Answer.new(serial, (reply.microseconds // 1000_i64).to_i32, "Yanıt var")
+  in SocketError
+    text = if reply.timed_out?
+             "Zaman aşımı"
+           elsif reply.unreachable?
+             "Ulaşılamıyor"
+           else
+             "Hata: #{reply.reason}"
+           end
+    Answer.new(serial, -1, text)
+  in Cancelled then nil
+  end
+end
+
+# Son çağrıdan beri gelen sonuçlar.
+pub def answers : Array(Answer)
+  taken = ANSWERS.get { |list| copy = list.dup; list.clear; List(Answer).new(copy) }
+  taken.is_a?(List(Answer)) ? taken.to_a : [] of Answer
+end
