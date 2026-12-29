@@ -34,9 +34,6 @@ Sütun, port ve aralık seçimleri değişirse exe'nin yanındaki `iyiPing.ini`'
 
 ## Derleme (Linux)
 
-Ping'i gönderen `std/icmp` modülü henüz yayımlanmadı, bu depoda yoktur; o yayımlanana kadar program
-bu kaynaktan derlenemez. Modül `modul/std/icmp.iyi` olarak konur.
-
 `iyi` 0.22.0, `clang`, `lld`, `llvm` ve `mingw-w64-x86-64-dev` ile:
 
     ./build.sh iyiPing.exe --release -O s
@@ -57,6 +54,7 @@ Testler (sonuncusu Python ve openpyxl ister):
 | `hosts.iyi` | yapıştırılan metni ve subnet'i okuma |
 | `export.iyi` | Excel panosu, xlsx, csv |
 | `config.iyi` | `iyiPing.ini` |
+| `modul/std/icmp.iyi` | ping'i gönderen ICMP modülü |
 
 ## Lisans
 
