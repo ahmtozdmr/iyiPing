@@ -159,6 +159,8 @@ lib ::LibWin
     classes : UInt32
   end
 
+  fun GetOpenFileNameW(name : SaveName*) : Int32
+  fun GetFileSizeEx(handle : Void*, size : Int64*) : Int32
   fun GetSaveFileNameW(name : SaveName*) : Int32
   fun EnableWindow(hwnd : Void*, on : Int32) : Int32
   fun InvalidateRect(hwnd : Void*, r : Void*, erase : Int32) : Int32
@@ -330,6 +332,24 @@ pub def read_file(path : String) : String
   String.new(room, 0, done)
 end
 
+# Bütün dosya. Excel'de açıkken de okunur; okunamazsa nil.
+pub def read_bytes(path : String) : String?
+  name = wide(path)
+  # GENERIC_READ; FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+  h = ::LibWin.CreateFileW(name.to_unsafe, -2147483648, 7, NULL, 3, 0x80, NULL)
+  return nil if h.address == INVALID
+  size = 0_i64
+  ok = ::LibWin.GetFileSizeEx(h, pointerof(size)) != 0 && size < 500000000_i64
+  data = nil
+  if ok
+    done = 0
+    data = String.new(size.to_i32) { |p| ok = ::LibWin.ReadFile(h, p.as(Void*), size.to_i32, pointerof(done), NULL) != 0 }
+    ok = ok && done == size.to_i32
+  end
+  ::LibWin.CloseHandle(h)
+  ok ? data : nil
+end
+
 # Exe'nin bulunduğu klasör, sonunda "\\" ile.
 pub def program_folder : String
   room = Array(UInt16).new(1024, 0_u16)
@@ -344,12 +364,36 @@ pub def program_folder : String
   path[0, at + 1]
 end
 
+# Açma penceresi, yalnız .xlsx ve .xlsm; vazgeçilirse nil.
+pub def ask_open(owner : Void*) : String?
+  room = Array(UInt16).new(1024, 0_u16)
+  filter = wide("Excel dosyaları (*.xlsx, *.xlsm)\u{0}*.xlsx;*.xlsm\u{0}Bütün dosyalar\u{0}*.*\u{0}")
+  s = ::LibWin::SaveName.new
+  s.size = sizeof(::LibWin::SaveName).to_u32
+  s.owner = owner
+  s.filter = filter.to_unsafe
+  s.filter_index = 1_u32
+  s.file = room.to_unsafe
+  s.file_max = 1024_u32
+  s.flags = 0x8180C_u32 # EXPLORER, FILEMUSTEXIST, PATHMUSTEXIST, NOCHANGEDIR, HIDEREADONLY
+  ::LibWin.GetOpenFileNameW(pointerof(s)) == 0 ? nil : from_wide(room.to_unsafe)
+end
+
+# İçe aktarılan dosyanın kopyası için; uzantı aynı kalır.
+pub def ask_copy(owner : Void*, name : String, extension : String) : String?
+  ask_file(owner, name, wide("Excel dosyası (*.#{extension})\u{0}*.#{extension}\u{0}"), [extension])
+end
+
 # Kaydetme penceresi; vazgeçilirse nil.
 pub def ask_save(owner : Void*, name : String) : String?
+  ask_file(owner, name, wide("Excel çalışma kitabı (*.xlsx)\u{0}*.xlsx\u{0}CSV (*.csv)\u{0}*.csv\u{0}"), ["xlsx", "csv"])
+end
+
+# extensions, filter'ın türleriyle aynı sırada.
+def ask_file(owner : Void*, name : String, filter : Array(UInt16), extensions : Array(String)) : String?
   room = Array(UInt16).new(1024, 0_u16)
   wide(name).each_with_index { |u, i| room[i] = u }
-  filter = wide("Excel çalışma kitabı (*.xlsx)\u{0}*.xlsx\u{0}CSV (*.csv)\u{0}*.csv\u{0}")
-  extension = wide("xlsx")
+  extension = wide(extensions[0])
   s = ::LibWin::SaveName.new
   s.size = sizeof(::LibWin::SaveName).to_u32
   s.owner = owner
@@ -362,8 +406,8 @@ pub def ask_save(owner : Void*, name : String) : String?
   return nil if ::LibWin.GetSaveFileNameW(pointerof(s)) == 0
   path = from_wide(room.to_unsafe)
   # Uzantısı yazılmamışsa seçilen türünki.
-  dot = path.downcase.ends_with?(".xlsx") || path.downcase.ends_with?(".csv")
-  dot ? path : path + (s.filter_index == 2_u32 ? ".csv" : ".xlsx")
+  return path if extensions.any? { |e| path.downcase.ends_with?(".#{e}") }
+  "#{path}.#{extensions[s.filter_index.to_i32 - 1]? || extensions[0]}"
 end
 
 pub class Menu

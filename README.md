@@ -23,6 +23,11 @@ programı. Tek bir exe'dir; kurulum ve yönetici hakkı gerekmez.
 - **Kopyala (Ctrl+C):** seçili satırları, seçim yoksa görünenlerin hepsini Excel'e yapıştırılacak
   biçimde kopyalar. `00123` gibi adlar bozulmaz.
 - **Dışa aktar...:** görünen listeyi `.xlsx` ya da `.csv` olarak kaydeder.
+- **İçe aktar...:** bir Excel dosyasındaki (`.xlsx`, `.xlsm`) bütün IP adreslerini, hangi sütunda ve
+  sayfada olurlarsa olsunlar listeye ekler. Sonra **Dışa aktar...** aynı dosyanın bir kopyasını verir:
+  erişilen IP'lerin hücresi yeşil, erişilemeyenlerinki kırmızıdır, geri kalan her şey aynı kalır.
+  Özgün dosyaya dokunulmaz. Bir hücrede birden çok IP varsa biri bile erişilemiyorsa kırmızı olur.
+  Eski `.xls` ve parolalı dosyalar açılmaz.
 - Delete seçili satırları siler. Aynı cihaz ikinci kez eklenmez.
 
 Port kontrolü bağlantı kurup hemen kapatır; büyük bir ağda güvenlik yazılımları bunu port taraması
@@ -38,12 +43,13 @@ Sütun, port ve aralık seçimleri değişirse exe'nin yanındaki `iyiPing.ini`'
 
     ./build.sh iyiPing.exe --release -O s
 
-Testler (sonuncusu Python ve openpyxl ister):
+Testler (son ikisi Python ve openpyxl ister):
 
     iyi run test/hosts_test.iyi
     iyi run test/ports_test.iyi
     iyi run test/config_test.iyi
     iyi run test/export_test.iyi | python3 test/check_export.py
+    iyi build test/book_test.iyi -o book_test && python3 test/check_book.py ./book_test
 
 | Dosya | İçindeki |
 | --- | --- |
@@ -53,6 +59,7 @@ Testler (sonuncusu Python ve openpyxl ister):
 | `ping.iyi`, `ports.iyi` | pingler ve port kontrolü |
 | `hosts.iyi` | yapıştırılan metni ve subnet'i okuma |
 | `export.iyi` | Excel panosu, xlsx, csv |
+| `book.iyi` | içe aktarılan Excel'i okuma ve boyama |
 | `config.iyi` | `iyiPing.ini` |
 | `modul/std/icmp.iyi` | ping'i gönderen ICMP modülü |
 

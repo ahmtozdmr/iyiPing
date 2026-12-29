@@ -1,0 +1,26 @@
+# DOSYA.xlsx'i boyar: ... -- GIRIS CIKIS yeşilIP,yeşilIP kırmızıIP,kırmızıIP
+module test/book_test
+
+import std/file::{File}
+import std/text
+import hosts::{ipv4}
+import book::{Workbook}
+
+data = File.read(Program.args[0])
+book = Workbook.open(data.is_a?(String) ? data : "")
+if book.is_a?(String)
+  puts "HATA #{book}"
+  exit 0
+end
+book.entries.each { |e| puts "#{e.name}|#{e.ip}" }
+up = {} of UInt32 => Bool
+Program.args[2].split(',').each { |s| (ip = ipv4(s)) && (up[ip] = true) }
+Program.args[3].split(',').each { |s| (ip = ipv4(s)) && (up[ip] = false) }
+made = book.painted(up)
+if made
+  File.write(Program.args[1], made)
+  puts "= #{book.green} #{book.red} #{book.blank}"
+else
+  puts "HATA boyanamadı"
+end
+exit 0

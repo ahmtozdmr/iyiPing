@@ -6,7 +6,7 @@ import std/text
 import export::{Sheet}
 
 s = Sheet.new(["Host adı", "ms"], [false, true], [["00123", "4"], ["a&b <ş;\">", ""], ["1-2", "15"]])
-puts s.xlsx.map { |b| b.to_s }.join(" ")
+puts s.xlsx.bytes.map { |b| b.to_s }.join(" ")
 puts s.csv.bytes.map { |b| b.to_s }.join(" ")
 puts s.clipboard_html.bytes.map { |b| b.to_s }.join(" ")
 puts s.tsv.bytes.map { |b| b.to_s }.join(" ")

@@ -1,0 +1,505 @@
+# İçe aktarılan bir Excel dosyası (.xlsx, .xlsm): hücrelerindeki IP adresleri bulunur, sonuçlar
+# aynı dosyada o hücrelerin zemin rengi olur. Dosyanın geri kalanı olduğu gibi kalır; yalnız
+# boyanan hücrelerin biçim numarası ve styles.xml'e eklenen yeni biçimler değişir.
+
+@[Unsafe("metin parçaları bayt bayt taranır ve kopyalanır")]
+module book
+
+import std/int
+import std/io::{Memory}
+import std/text
+import std/zip::{ZipError, ZipReader, ZipWriter}
+import hosts::{Entry, ip_text, ips_in, name_heading?}
+
+GREEN = "FF92D050"
+RED   = "FFFF7C80"
+# Açılınca bundan büyük olan dosya okunmaz.
+LIMIT = 800000000_i64
+
+# XML'de bir etiket: ön eksiz adı, "<" ve ">" sonrası yerleri.
+struct Tag
+  getter name : String
+  getter from : Int32
+  getter upto : Int32
+  getter closing : Bool
+  getter empty : Bool
+
+  def initialize(@name : String, @from : Int32, @upto : Int32, @closing : Bool, @empty : Bool)
+  end
+
+  def opens?(name : String) : Bool
+    !@closing && @name == name
+  end
+
+  def closes?(name : String) : Bool
+    @closing && @name == name
+  end
+end
+
+def cut(s : String, from : Int32, upto : Int32) : String
+  return "" if upto <= from
+  String.new(upto - from) { |p| p.copy_from(s.to_unsafe + from, upto - from) }
+end
+
+# *at* ya da sonrasındaki ilk etiket. Açıklama, CDATA ve <?...?> atlanır.
+def next_tag(s : String, at : Int32) : Tag?
+  p = s.to_unsafe
+  n = s.bytesize
+  while true
+    while at < n && p[at] != 60_u8 # <
+      at += 1
+    end
+    return nil if at + 1 >= n
+    ending = ""
+    if p[at + 1] == 63_u8 # ?
+      ending = "?>"
+    elsif p[at + 1] == 33_u8 # !
+      ending = at + 2 < n && p[at + 2] == 91_u8 ? "]]>" : "-->"
+    end
+    if !ending.empty?
+      past = s.byte_index(ending, at)
+      return nil if past.nil?
+      at = past + ending.bytesize
+      next
+    end
+    closing = p[at + 1] == 47_u8 # /
+    first = closing ? at + 2 : at + 1
+    i = first
+    while i < n && p[i] > 32_u8 && p[i] != 47_u8 && p[i] != 62_u8
+      first = i + 1 if p[i] == 58_u8 # ön ek
+      i += 1
+    end
+    name = cut(s, first, i)
+    quote = 0_u8
+    while i < n && (quote != 0_u8 || p[i] != 62_u8)
+      if quote != 0_u8
+        quote = 0_u8 if p[i] == quote
+      elsif p[i] == 34_u8 || p[i] == 39_u8
+        quote = p[i]
+      end
+      i += 1
+    end
+    return nil if i >= n
+    return Tag.new(name, at, i + 1, closing, p[i - 1] == 47_u8)
+  end
+end
+
+# Açılış etiketinde özelliğin değerinin yeri.
+def attribute_at(tag : String, name : String) : {Int32, Int32}?
+  p = tag.to_unsafe
+  n = tag.bytesize
+  i = 1
+  while i < n && p[i] > 32_u8 && p[i] != 62_u8 && p[i] != 47_u8
+    i += 1
+  end
+  while i < n
+    while i < n && p[i] <= 32_u8
+      i += 1
+    end
+    first = i
+    while i < n && p[i] != 61_u8 # =
+      i += 1
+    end
+    last = i
+    while last > first && p[last - 1] <= 32_u8
+      last -= 1
+    end
+    i += 1
+    while i < n && p[i] <= 32_u8
+      i += 1
+    end
+    return nil if i >= n
+    quote = p[i]
+    from = i + 1
+    i = from
+    while i < n && p[i] != quote
+      i += 1
+    end
+    return {from, i} if cut(tag, first, last) == name
+    i += 1
+  end
+  nil
+end
+
+def attribute(tag : String, name : String) : String?
+  at = attribute_at(tag, name)
+  at ? cut(tag, at[0], at[1]) : nil
+end
+
+def with_attribute(tag : String, name : String, value : String) : String
+  if at = attribute_at(tag, name)
+    return cut(tag, 0, at[0]) + value + cut(tag, at[1], tag.bytesize)
+  end
+  p = tag.to_unsafe
+  i = 1
+  while i < tag.bytesize && p[i] > 32_u8 && p[i] != 62_u8 && p[i] != 47_u8
+    i += 1
+  end
+  "#{cut(tag, 0, i)} #{name}=\"#{value}\"#{cut(tag, i, tag.bytesize)}"
+end
+
+def plain(s : String) : String
+  return s unless s.includes?("&")
+  parts = s.split('&')
+  String.build do |b|
+    parts.each_with_index do |part, i|
+      if i == 0
+        b << part
+        next
+      end
+      upto = part.byte_index(";")
+      if upto.nil?
+        b << '&' << part
+        next
+      end
+      name = cut(part, 0, upto)
+      case name
+      when "amp"  then b << '&'
+      when "lt"   then b << '<'
+      when "gt"   then b << '>'
+      when "quot" then b << '"'
+      when "apos" then b << '\''
+      else
+        code = name.starts_with?("#x") ? cut(name, 2, name.bytesize).to_i?(16) : (name.starts_with?("#") ? cut(name, 1, name.bytesize).to_i? : nil)
+        b << code.chr if code && code > 0 && (code < 0xD800 || (code > 0xDFFF && code < 0x110000))
+      end
+      b << cut(part, upto + 1, part.bytesize)
+    end
+  end
+end
+
+# <si> ya da <is> içindeki yazı: biçimli parçalar birleşir, okunuş notları (rPh) atlanır.
+def text_in(s : String, from : Int32, upto : Int32) : String
+  made = ""
+  at = from
+  skip = false
+  while (t = next_tag(s, at)) && t.from < upto
+    at = t.upto
+    if t.name == "rPh"
+      skip = !t.closing && !t.empty
+    elsif t.opens?("t") && !t.empty && !skip
+      stop = next_tag(s, at)
+      break if stop.nil?
+      made += plain(cut(s, at, stop.from))
+      at = stop.upto
+    end
+  end
+  made
+end
+
+# IP'si olan bir hücre.
+struct Mark
+  # Hücrenin açılış etiketinin yeri.
+  getter from : Int32
+  getter upto : Int32
+  getter style : Int32
+  getter ips : Array(UInt32)
+
+  def initialize(@from : Int32, @upto : Int32, @style : Int32, @ips : Array(UInt32))
+  end
+end
+
+struct Page
+  getter part : String
+  getter marks : Array(Mark)
+
+  def initialize(@part : String, @marks : Array(Mark))
+  end
+end
+
+pub class Workbook
+  # Bulunan IP'ler, dosyadaki sırayla, her biri bir kez.
+  getter entries : Array(Entry) = [] of Entry
+  # Son boyamanın sayıları: yeşil, kırmızı, sonuçsuz hücre.
+  getter green : Int32 = 0
+  getter red : Int32 = 0
+  getter blank : Int32 = 0
+  @pages : Array(Page) = [] of Page
+  @shared : Array(String) = [] of String
+  @styles : String = ""
+
+  def initialize(@zip : ZipReader)
+  end
+
+  # Okunamıyorsa nedeni.
+  pub def self.open(data : String) : Workbook | String
+    old = data.bytesize > 8 && data.byte_at(0) == 0xD0_u8 && data.byte_at(1) == 0xCF_u8
+    return "Bu dosya eski Excel biçiminde ya da parolalı; Excel'de parolasız .xlsx olarak kaydedin." if old
+    zip = ZipReader.open(data, LIMIT)
+    return "Bu bir Excel (.xlsx) dosyası değil ya da bozuk." if zip.is_a?(ZipError)
+    book = Workbook.new(zip)
+    wrong = book.read
+    wrong ? wrong : book
+  end
+
+  def part(name : String) : String?
+    e = @zip.find(name)
+    return nil if e.nil?
+    got = @zip.read(e)
+    got.is_a?(ZipError) ? nil : got
+  end
+
+  def read : String?
+    names = {} of String => Bool
+    @zip.entries.each do |e|
+      # Yazılamayacak adlar; Excel'in ve öteki programların dosyalarında olmaz.
+      return "Dosyanın iç yapısı tanınmadı; Excel'de yeniden kaydedip deneyin." if e.name.includes?("\\") || e.name.starts_with?("/") || names[e.name]?
+      names[e.name] = true
+    end
+    types = part("[Content_Types].xml")
+    return "Bu bir Excel (.xlsx) dosyası değil ya da bozuk." if types.nil?
+    sheets = [] of String
+    at = 0
+    while t = next_tag(types, at)
+      at = t.upto
+      next unless t.opens?("Override")
+      tag = cut(types, t.from, t.upto)
+      kind = attribute(tag, "ContentType") || ""
+      name = attribute(tag, "PartName") || ""
+      name = cut(name, 1, name.bytesize) if name.starts_with?("/")
+      if kind.ends_with?(".worksheet+xml")
+        sheets << name
+      elsif kind.ends_with?(".sharedStrings+xml")
+        read_shared(part(name) || "")
+      elsif kind.ends_with?(".styles+xml")
+        @styles = name
+      end
+    end
+    return "Dosyada çalışma sayfası bulunamadı." if sheets.empty?
+    seen = {} of UInt32 => Bool
+    sheets.each do |name|
+      xml = part(name)
+      return "Bir çalışma sayfası okunamadı; dosya bozuk olabilir." if xml.nil?
+      marks = read_sheet(xml, seen)
+      @pages << Page.new(name, marks) unless marks.empty?
+    end
+    nil
+  end
+
+  def read_shared(xml : String) : Nil
+    at = 0
+    from = 0
+    while t = next_tag(xml, at)
+      at = t.upto
+      if t.opens?("si")
+        from = t.upto
+        @shared << "" if t.empty
+      elsif t.closes?("si")
+        @shared << text_in(xml, from, t.from)
+      end
+    end
+  end
+
+  def read_sheet(xml : String, seen : Hash(UInt32, Bool)) : Array(Mark)
+    marks = [] of Mark
+    # Ad başlığının sütunu ("Hostname", "Cihaz"...); yoksa satırdaki ilk yazı ad sayılır.
+    heading = ""
+    words = [] of {String, String}
+    found = [] of UInt32
+    at = 0
+    while t = next_tag(xml, at)
+      at = t.upto
+      if t.closes?("row")
+        if heading.empty? && found.empty? && (h = words.find { |w| name_heading?(w[1]) })
+          heading = h[0]
+        end
+        named = words.find { |w| heading.empty? || w[0] == heading }
+        found.each do |ip|
+          next if seen[ip]?
+          seen[ip] = true
+          @entries << Entry.new(named ? named[1] : "", ip_text(ip))
+        end
+        words.clear
+        found.clear
+      elsif t.opens?("c") && !t.empty
+        tag = cut(xml, t.from, t.upto)
+        text = ""
+        while inner = next_tag(xml, at)
+          break if inner.closes?("c")
+          at = inner.upto
+          next if inner.closing || inner.empty
+          if inner.name == "v"
+            stop = next_tag(xml, at)
+            break if stop.nil?
+            text = value(attribute(tag, "t") || "", cut(xml, at, stop.from))
+            at = stop.upto
+          elsif inner.name == "is"
+            stop = inner
+            while (s = next_tag(xml, stop.upto)) && !s.closes?("is")
+              stop = s
+            end
+            text = text_in(xml, at, stop.upto)
+            at = stop.upto
+          end
+        end
+        text = text.strip
+        next if text.empty?
+        ips = ips_in(text)
+        if ips.empty?
+          words << {column(attribute(tag, "r") || ""), text}
+        else
+          marks << Mark.new(t.from, t.upto, (attribute(tag, "s") || "0").to_i? || 0, ips)
+          found.concat(ips)
+        end
+      end
+    end
+    marks
+  end
+
+  # Yalnız yazı hücreleri; sayı, tarih, doğru/yanlış "" olur.
+  def value(type : String, raw : String) : String
+    case type
+    when "s"   then (i = raw.strip.to_i?) ? (@shared[i]? || "") : ""
+    when "str" then plain(raw)
+    else            ""
+    end
+  end
+
+  def column(r : String) : String
+    n = 0
+    while n < r.bytesize && r.byte_at(n) >= 65_u8
+      n += 1
+    end
+    cut(r, 0, n)
+  end
+
+  # up: IP'nin son durumu; sonucu olmayan IP içinde yoktur. Bir hücredeki IP'lerin hepsi
+  # erişiliyorsa yeşil, biri erişilemiyorsa kırmızı olur. Olmazsa nil.
+  pub def painted(up : Hash(UInt32, Bool)) : String?
+    @green = 0
+    @red = 0
+    @blank = 0
+    css = part(@styles)
+    return nil if css.nil?
+    # {eski biçim, renk} -> yeni biçimin sırası.
+    wanted = {} of {Int32, Bool} => Int32
+    order = [] of {Int32, Bool}
+    first = count_styles(css)
+    return nil if first.nil?
+    changed = {} of String => String
+    @pages.each do |page|
+      xml = part(page.part)
+      return nil if xml.nil?
+      changed[page.part] = String.build do |b|
+        at = 0
+        page.marks.each do |m|
+          color = color_of(m, up)
+          next if color.nil?
+          key = {m.style, color}
+          id = wanted[key]?
+          if id.nil?
+            id = first + order.size
+            wanted[key] = id
+            order << key
+          end
+          b << cut(xml, at, m.from) << with_attribute(cut(xml, m.from, m.upto), "s", id.to_s)
+          at = m.upto
+        end
+        b << cut(xml, at, xml.bytesize)
+      end
+    end
+    changed[@styles] = with_styles(css, order)
+    made = Memory.new
+    z = ZipWriter.new(made)
+    @zip.entries.each do |e|
+      if e.directory?
+        z.add_directory(e.name, e.modified)
+        next
+      end
+      body = changed[e.name]?
+      if body.nil?
+        got = @zip.read(e)
+        return nil if got.is_a?(ZipError)
+        body = got
+      end
+      z.add(e.name, body, modified: e.modified)
+    end
+    z.finish
+    made.to_s
+  end
+
+  def color_of(m : Mark, up : Hash(UInt32, Bool)) : Bool?
+    if m.ips.any? { |ip| up[ip]? == false }
+      @red += 1
+      return false
+    end
+    if m.ips.all? { |ip| up[ip]? == true }
+      @green += 1
+      return true
+    end
+    @blank += 1
+    nil
+  end
+
+  # cellXfs'teki biçim sayısı.
+  def count_styles(css : String) : Int32?
+    formats = xfs(css)
+    formats.empty? ? nil : formats.size
+  end
+
+  # cellXfs'in biçimleri; <xf> içindeki hizalama ve koruma dahil.
+  def xfs(css : String) : Array(String)
+    made = [] of String
+    inside = false
+    from = 0
+    at = 0
+    while t = next_tag(css, at)
+      at = t.upto
+      if t.name == "cellXfs"
+        break if t.closing
+        inside = true
+      elsif inside && t.name == "xf"
+        from = t.from unless t.closing
+        made << cut(css, from, t.upto) if t.closing || t.empty
+      end
+    end
+    made
+  end
+
+  # İki yeni zemin ve her {biçim, renk} için eski biçimin o zeminli kopyası.
+  def with_styles(css : String, order : Array({Int32, Bool})) : String
+    formats = xfs(css)
+    fills = 0
+    depth = false
+    at = 0
+    while t = next_tag(css, at)
+      at = t.upto
+      break if t.closes?("fills")
+      depth = true if t.opens?("fills")
+      fills += 1 if depth && t.opens?("fill")
+    end
+    String.build do |b|
+      done = 0
+      at = 0
+      while t = next_tag(css, at)
+        at = t.upto
+        next unless t.name == "fills" || t.name == "cellXfs"
+        tag = cut(css, t.from, t.upto)
+        b << cut(css, done, t.from)
+        done = t.upto
+        count = t.name == "fills" ? fills + 2 : formats.size + order.size
+        if !t.closing
+          b << (attribute(tag, "count") ? with_attribute(tag, "count", count.to_s) : tag)
+          next
+        end
+        if t.name == "fills"
+          # Etiketlerin ön eki dosyadakiyle aynı olmalı: "</x:fills>" -> "x:".
+          x = cut(tag, 2, tag.byte_index("fills") || 2)
+          [GREEN, RED].each do |color|
+            b << "<#{x}fill><#{x}patternFill patternType=\"solid\"><#{x}fgColor rgb=\"#{color}\"/><#{x}bgColor indexed=\"64\"/></#{x}patternFill></#{x}fill>"
+          end
+        else
+          order.each do |key|
+            old = formats[key[0]]? || formats[0]
+            head = next_tag(old, 0)
+            next if head.nil?
+            tag2 = with_attribute(cut(old, 0, head.upto), "fillId", (key[1] ? fills : fills + 1).to_s)
+            b << with_attribute(tag2, "applyFill", "1") << cut(old, head.upto, old.bytesize)
+          end
+        end
+        b << tag
+      end
+      b << cut(css, done, css.bytesize)
+    end
+  end
+end

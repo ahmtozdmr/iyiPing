@@ -1,10 +1,12 @@
 # Tablonun dışarıya giden biçimleri: Excel'e yapıştırılacak metin ve HTML, csv, xlsx.
-# Bir xlsx, içinde birkaç XML olan bir zip'tir; burada sıkıştırmadan yazılır.
+# Bir xlsx, içinde birkaç XML olan bir zip'tir.
 
 module export
 
 import std/int
+import std/io::{Memory}
 import std/text
+import std/zip::{ZipWriter}
 
 # Satırlar metindir; numeric, sütunun Excel'de sayı olacağını söyler. Ötekiler metin
 # kalır, böylece "00123" ya da "1-2" gibi adlar Excel'de değişmez.
@@ -72,12 +74,13 @@ pub class Sheet
     @numeric[column] && !text.empty?
   end
 
-  pub def xlsx : Array(UInt8)
+  pub def xlsx : String
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     pack = "http://schemas.openxmlformats.org/package/2006"
     sheet = "application/vnd.openxmlformats-officedocument.spreadsheetml"
-    z = Zip.new
+    made = Memory.new
+    z = ZipWriter.new(made)
     z.add("[Content_Types].xml", "#{XML}<Types xmlns=\"#{pack}/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"#{sheet}.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"#{sheet}.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"#{sheet}.styles+xml\"/></Types>")
     z.add("_rels/.rels", "#{XML}<Relationships xmlns=\"#{pack}/relationships\"><Relationship Id=\"rId1\" Type=\"#{rel}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>")
     z.add("xl/workbook.xml", "#{XML}<workbook xmlns=\"#{main}\" xmlns:r=\"#{rel}\"><sheets><sheet name=\"iyiPing\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>")
@@ -86,6 +89,7 @@ pub class Sheet
     z.add("xl/styles.xml", "#{XML}<styleSheet xmlns=\"#{main}\"><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"3\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/><xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/></cellXfs></styleSheet>")
     z.add("xl/worksheets/sheet1.xml", sheet_xml(main))
     z.finish
+    made.to_s
   end
 
   def sheet_xml(main : String) : String
@@ -141,78 +145,5 @@ def xml(s : String) : String
       else          b << c unless c.ord < 32
       end
     end
-  end
-end
-
-class Zip
-  @out : Array(UInt8) = [] of UInt8
-  @central : Array(UInt8) = [] of UInt8
-  @count : Int32 = 0
-  @table : Array(UInt32) = [] of UInt32
-
-  def initialize
-    256.times do |i|
-      c = i.to_u32
-      8.times { c = c & 1_u32 != 0 ? 0xEDB88320_u32 ^ (c >> 1) : c >> 1 }
-      @table << c
-    end
-  end
-
-  def crc(data : Array(UInt8)) : UInt32
-    c = 0xFFFFFFFF_u32
-    data.each { |x| c = @table[((c ^ x.to_u32) & 0xFF_u32).to_i32] ^ (c >> 8) }
-    c ^ 0xFFFFFFFF_u32
-  end
-
-  def put(to : Array(UInt8), v : UInt32, bytes : Int32) : Nil
-    bytes.times { |i| to << ((v >> (8 * i)) & 0xFF_u32).to_u8 }
-  end
-
-  # Yerel başlıkla merkez dizinin ortak alanları: sürüm 2.0, UTF-8 ad, sıkıştırmasız, 1.1.2026.
-  def common(to : Array(UInt8), sum : UInt32, size : Int32, name : Int32) : Nil
-    put(to, 20_u32, 2)
-    put(to, 0x800_u32, 2)
-    put(to, 0_u32, 4)
-    put(to, 0x5C21_u32, 2)
-    put(to, sum, 4)
-    put(to, size.to_u32, 4)
-    put(to, size.to_u32, 4)
-    put(to, name.to_u32, 2)
-    put(to, 0_u32, 2)
-  end
-
-  def add(name : String, text : String) : Nil
-    data = text.bytes
-    label = name.bytes
-    sum = crc(data)
-    at = @out.size
-    put(@out, 0x04034B50_u32, 4)
-    common(@out, sum, data.size, label.size)
-    @out.concat(label)
-    @out.concat(data)
-    put(@central, 0x02014B50_u32, 4)
-    put(@central, 20_u32, 2)
-    common(@central, sum, data.size, label.size)
-    put(@central, 0_u32, 2) # açıklama
-    put(@central, 0_u32, 2) # disk
-    put(@central, 0_u32, 2) # iç nitelik
-    put(@central, 0_u32, 4) # dış nitelik
-    put(@central, at.to_u32, 4)
-    @central.concat(label)
-    @count += 1
-  end
-
-  def finish : Array(UInt8)
-    at = @out.size
-    size = @central.size
-    @out.concat(@central)
-    put(@out, 0x06054B50_u32, 4)
-    put(@out, 0_u32, 4)
-    put(@out, @count.to_u32, 2)
-    put(@out, @count.to_u32, 2)
-    put(@out, size.to_u32, 4)
-    put(@out, at.to_u32, 4)
-    put(@out, 0_u32, 2)
-    @out
   end
 end

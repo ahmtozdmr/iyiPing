@@ -18,6 +18,7 @@ import device::{Health, Target}
 import export::{Sheet}
 import ports::{PortAnswer, ask_port, port_answers}
 import port_list::{PortsWindow}
+import book::{Workbook}
 import config::{Settings}
 import win::*
 
@@ -54,6 +55,8 @@ ID_IPS     = 23
 ID_SCAN    = 24
 ID_DELETE  = 25
 ID_ALL     = 26
+ID_IMPORT  = 27
+ID_PAINT   = 28
 
 GREEN = 0x3C8A12_u32 # COLORREF: 0xBBGGRR
 RED   = 0x2B2BC8_u32
@@ -104,6 +107,9 @@ class App
   # Elle istenen kontrollerin cihazları (Target#serial).
   @forced : Hash(Int32, Bool) = {} of Int32 => Bool
   @ports_window : PortsWindow? = nil
+  # İçe aktarılan Excel ve yolu.
+  @book : Workbook? = nil
+  @book_path : String = ""
   @widths : Array(Int32) = [] of Int32
   @running : Bool = true
   @changed : Bool = false
@@ -185,6 +191,7 @@ class App
       @check,
       make("BUTTON", "Portlar...", tab, ID_PORTS),
       make("BUTTON", "Sütunlar", tab, ID_COLUMNS),
+      make("BUTTON", "İçe aktar...", tab, ID_IMPORT),
       make("BUTTON", "Dışa aktar...", tab, ID_EXPORT),
     ]
     @buttons = [
@@ -291,7 +298,7 @@ class App
       return 0_i64
     when 0x24_u32 # WM_GETMINMAXINFO: ptMinTrackSize
       p = Pointer(Int32).new(lp.unsafe_to_u64)
-      p[6] = px(880)
+      p[6] = px(960)
       p[7] = px(300)
       return 0_i64
     when 0x113_u32 # WM_TIMER
@@ -322,11 +329,11 @@ class App
     gap = px(8)
     bh = px(26)
     # Üst sıra: elle giriş. Alt sıra: düğmeler.
-    ew = px(330)
+    ew = px(300)
     ::LibWin.MoveWindow(@edit, gap, gap + px(2), ew, px(22), 1)
     ::LibWin.MoveWindow(@add, gap + ew + px(6), gap, px(70), bh, 1)
     x = gap + ew + px(90)
-    place(@upper, [145, 80, 80, 105], x, gap)
+    place(@upper, [145, 80, 80, 100, 100], x, gap)
     y = gap + bh + px(6)
     x = place(@buttons, [80, 75, 75, 80, 115], gap, y)
     ::LibWin.MoveWindow(@combo, x, y + px(1), px(95), px(220), 1)
@@ -358,7 +365,8 @@ class App
     when ID_CHECK   then check_ports
     when ID_PORTS   then edit_ports
     when ID_COLUMNS then pick_columns(nil)
-    when ID_EXPORT  then export
+    when ID_IMPORT  then import_book
+    when ID_EXPORT  then choose_export
     end
   end
 
@@ -545,6 +553,7 @@ class App
   end
 
   def clear : Nil
+    @book = nil
     leave(@targets)
     @targets = [] of Target
     refresh
@@ -600,6 +609,94 @@ class App
     say(ok ? "#{ips.size} IP adresi kopyalandı." : BUSY)
   end
 
+  # Excel içe aktarma
+
+  # IP'leri listeye ekler; dosya, sonuçlarıyla geri verilmek üzere bellekte kalır.
+  def import_book : Nil
+    path = ask_open(@main)
+    return if path.nil?
+    data = read_bytes(path)
+    if data.nil?
+      tell("Dosya okunamadı: #{path}")
+      return
+    end
+    book = Workbook.open(data)
+    if book.is_a?(String)
+      tell(book)
+      return
+    end
+    if book.entries.empty?
+      tell("Dosyanın hücrelerinde IP adresi bulunamadı.")
+      return
+    end
+    @book = book
+    @book_path = path
+    known = {} of UInt32 => Bool
+    @targets.each { |t| known[t.ip] = true }
+    # Listede başka bir adla duran IP yeniden eklenmez.
+    add(book.entries.reject { |e| known[ipv4(e.ip) || 0_u32]? == true })
+    say("#{file_name(path)}: #{book.entries.size} IP bulundu. Sonuçlar gelince \"Dışa aktar...\" ile boyanmış kopyasını alın.")
+  end
+
+  def tell(text : String) : Nil
+    t = wide(text)
+    title = wide("iyiPing")
+    ::LibWin.MessageBoxW(@main, t.to_unsafe, title.to_unsafe, 0x30_u32) # MB_ICONWARNING
+  end
+
+  def file_name(path : String) : String
+    parts = path.split('\\')
+    parts[parts.size - 1]
+  end
+
+  # İçe aktarılmış Excel varsa hangisinin istendiği sorulur.
+  def choose_export : Nil
+    if @book.nil?
+      export
+      return
+    end
+    r = ::LibWin::RectI.new
+    ::LibWin.GetWindowRect(@upper[4], pointerof(r))
+    m = Menu.new
+    m.add(ID_PAINT, "Excel'i boyanmış olarak: #{file_name(@book_path)}")
+    m.add(ID_EXPORT, "Ekrandaki listeyi")
+    case m.show(@main, r.left, r.bottom)
+    when ID_PAINT  then export_book
+    when ID_EXPORT then export
+    end
+  end
+
+  def export_book : Nil
+    book = @book
+    return if book.nil?
+    name = file_name(@book_path)
+    extension = name.downcase.ends_with?(".xlsm") ? "xlsm" : "xlsx"
+    dot = name.size - extension.size - 1
+    base = name.downcase.ends_with?(".#{extension}") ? name[0, dot] : name
+    path = ask_copy(@main, "#{base} - sonuç.#{extension}", extension)
+    return if path.nil?
+    if path.downcase == @book_path.downcase
+      tell("Özgün dosyanın üstüne yazılmaz; başka bir ad verin.")
+      return
+    end
+    up = {} of UInt32 => Bool
+    @targets.each do |t|
+      h = t.health
+      up[t.ip] = h != Health::Down unless t.ip == 0 || h == Health::Waiting
+    end
+    data = book.painted(up)
+    if data.nil?
+      tell("Bu dosya boyanamadı: biçim bilgisi okunamadı. Excel'de yeniden kaydedip deneyin.")
+      return
+    end
+    unless write_file(path, data.to_unsafe, data.bytesize)
+      tell("Dosya yazılamadı; Excel'de açıksa kapatıp yeniden deneyin.")
+      return
+    end
+    rest = book.blank > 0 ? " #{book.blank} hücrenin sonucu yok, boyanmadı." : ""
+    say("Kaydedildi: #{book.green} yeşil, #{book.red} kırmızı hücre.#{rest} #{file_name(path)}")
+  end
+
   def export : Nil
     if @order.empty?
       say("Dışa aktarılacak satır yok.")
@@ -615,7 +712,7 @@ class App
            write_file(path, text.to_unsafe, text.bytesize)
          else
            bytes = s.xlsx
-           write_file(path, bytes.to_unsafe, bytes.size)
+           write_file(path, bytes.to_unsafe, bytes.bytesize)
          end
     say(ok ? "#{rows.size} satır dışa aktarıldı: #{path}" : "Dosya yazılamadı; Excel'de açıksa kapatıp yeniden deneyin.")
   end

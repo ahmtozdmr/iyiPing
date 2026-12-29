@@ -1,6 +1,6 @@
 module test/hosts_test
 
-import hosts::{parse, ipv4, ip_text, bad_ip?, subnet}
+import hosts::{ips_in, parse, ipv4, ip_text, bad_ip?, subnet}
 
 def show(s : String) : String
   parse(s).map { |e| "#{e.name}=#{e.ip}" }.join("|")
@@ -37,4 +37,13 @@ expect show("Host adı\tIP\tDurum\nsrv1\t10.0.0.1\tErişiliyor"), "srv1=10.0.0.1
 expect (subnet("10.1.0.0/24") || [] of String).size.to_s, "254"
 expect (subnet("255.255.255.0/20") || [] of String).size.to_s, "4094"
 expect "#{bad_ip?("10.0.0.0/8")} #{bad_ip?("10.0.0.0/24")} #{bad_ip?("10.0.0.0/33")}", "true false true"
+
+def found(s : String) : String
+  ips_in(s).map { |ip| ip_text(ip) }.join("|")
+end
+
+expect found("sunucu (10.0.0.1), yedek 10.0.0.2."), "10.0.0.1|10.0.0.2"
+expect found("10.0.0.5/24"), "10.0.0.5"
+expect found("10.0.0.0/24 255.255.255.0 v1.2.3.4 1.2.3.4.5 10.0.0.300 0.0.0.0"), ""
+expect found("http://10.0.0.7:8080/a çğ10.0.0.8"), "10.0.0.7|10.0.0.8"
 puts "hosts ok"
