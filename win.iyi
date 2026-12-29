@@ -10,6 +10,7 @@ import std/int
 @[Link("kernel32")]
 @[Link("comctl32")]
 @[Link("comdlg32")]
+@[Link("shell32")]
 lib ::LibWin
   struct WndClassExW
     cb_size : UInt32
@@ -191,6 +192,11 @@ lib ::LibWin
   fun SetWindowTextW(hwnd : Void*, text : UInt16*) : Int32
   fun GetWindowTextW(hwnd : Void*, text : UInt16*, max : Int32) : Int32
   fun SetTimer(hwnd : Void*, id : UInt64, ms : UInt32, fn : Void*) : UInt64
+  fun DragAcceptFiles(hwnd : Void*, accept : Int32) : Void
+  fun DragQueryFileW(drop : Void*, index : UInt32, text : UInt16*, size : UInt32) : UInt32
+  fun ShellExecuteW(hwnd : Void*, verb : UInt16*, file : UInt16*, args : UInt16*, folder : UInt16*, show : Int32) : Void*
+  fun DragFinish(drop : Void*) : Void
+  fun SetForegroundWindow(hwnd : Void*) : Int32
   fun PostQuitMessage(code : Int32) : Void
   fun GetMessageW(msg : Msg*, hwnd : Void*, first : UInt32, last : UInt32) : Int32
   fun IsDialogMessageW(hwnd : Void*, msg : Msg*) : Int32
@@ -377,6 +383,26 @@ pub def ask_open(owner : Void*) : String?
   s.file_max = 1024_u32
   s.flags = 0x8180C_u32 # EXPLORER, FILEMUSTEXIST, PATHMUSTEXIST, NOCHANGEDIR, HIDEREADONLY
   ::LibWin.GetOpenFileNameW(pointerof(s)) == 0 ? nil : from_wide(room.to_unsafe)
+end
+
+# Adresi varsayılan tarayıcıda açar.
+pub def open_link(owner : Void*, address : String) : Nil
+  verb = wide("open")
+  file = wide(address)
+  ::LibWin.ShellExecuteW(owner, verb.to_unsafe, file.to_unsafe, Pointer(UInt16).new(0_u64), Pointer(UInt16).new(0_u64), 1)
+end
+
+# Pencereye bırakılan dosyaların yolları.
+pub def dropped(drop : Void*) : Array(String)
+  count = ::LibWin.DragQueryFileW(drop, 0xFFFFFFFF_u32, Pointer(UInt16).new(0_u64), 0_u32)
+  paths = (0...count.to_i32).to_a.map do |i|
+    size = ::LibWin.DragQueryFileW(drop, i.to_u32, Pointer(UInt16).new(0_u64), 0_u32) + 1_u32
+    room = Array(UInt16).new(size.to_i32, 0_u16)
+    ::LibWin.DragQueryFileW(drop, i.to_u32, room.to_unsafe, size)
+    from_wide(room.to_unsafe)
+  end
+  ::LibWin.DragFinish(drop)
+  paths
 end
 
 # İçe aktarılan dosyanın kopyası için; uzantı aynı kalır.

@@ -12,10 +12,12 @@ import std/zip::{ZipError, ZipReader, ZipWriter}
 import hosts::{Entry, ip_text, ips_in, name_heading?, shared_heading?}
 
 GREEN = "FF92D050"
+AMBER = "FFFFC000"
 RED   = "FFFF7C80"
 NO_FILL    = 0
-GREEN_FILL = 1
-RED_FILL   = 2
+pub GREEN_FILL = 1
+pub AMBER_FILL = 2
+pub RED_FILL   = 3
 # Açılınca bundan büyük olan dosya okunmaz.
 LIMIT = 800000000_i64
 
@@ -248,7 +250,8 @@ end
 
 pub class Workbook
   getter columns : Array(IpColumn) = [] of IpColumn
-  # Son boyamanın sayıları: yeşil, kırmızı, sonuçsuz hücre.
+  # Son boyamanın sayıları: yeşil, turuncu, kırmızı, sonuçsuz hücre.
+  getter amber : Int32 = 0
   getter green : Int32 = 0
   getter red : Int32 = 0
   getter blank : Int32 = 0
@@ -492,11 +495,12 @@ pub class Workbook
     cut(r, 0, n)
   end
 
-  # up: IP'nin son durumu; sonucu olmayan IP içinde yoktur. Bir hücredeki IP'lerin hepsi
-  # erişiliyorsa yeşil, biri erişilemiyorsa kırmızı olur. clear: IP'li satırlardaki eski
-  # zemin renkleri silinir; başlık satırları kalır. Olmazsa nil.
-  pub def painted(up : Hash(UInt32, Bool), clear : Bool = false) : String?
+  # colors: IP'nin rengi (GREEN_FILL...); sonucu olmayan IP içinde yoktur. Birden çok IP'li
+  # hücre en kötüsünün rengini alır. clear: IP'li satırlardaki eski zemin renkleri silinir;
+  # başlık satırları kalır. Olmazsa nil.
+  pub def painted(colors : Hash(UInt32, Int32), clear : Bool = false) : String?
     @green = 0
+    @amber = 0
     @red = 0
     @blank = 0
     css = part(@styles)
@@ -511,11 +515,11 @@ pub class Workbook
     @pages.each do |page|
       xml = part(page.part)
       return nil if xml.nil?
-      colors = {} of Int32 => Int32
+      cells = {} of Int32 => Int32
       page.marks.each do |m|
         next unless @columns[m.column].on
-        color = color_of(m, up)
-        colors[m.from] = color if color != NO_FILL
+        color = color_of(m, colors)
+        cells[m.from] = color if color != NO_FILL
       end
       changed[page.part] = String.build do |b|
         done = 0
@@ -526,7 +530,7 @@ pub class Workbook
             next unless t.opens?("c") || t.opens?("row")
             tag = cut(xml, t.from, t.upto)
             style = (attribute(tag, "s") || "0").to_i? || 0
-            color = colors[t.from]? || NO_FILL
+            color = cells[t.from]? || NO_FILL
             next if color == NO_FILL && !(clear && (filled[style]? || false))
             key = {style, color}
             id = wanted[key]?
@@ -562,12 +566,16 @@ pub class Workbook
     made.to_s
   end
 
-  def color_of(m : Mark, up : Hash(UInt32, Bool)) : Int32
-    if m.ips.any? { |ip| up[ip]? == false }
+  def color_of(m : Mark, colors : Hash(UInt32, Int32)) : Int32
+    if m.ips.any? { |ip| colors[ip]? == RED_FILL }
       @red += 1
       return RED_FILL
     end
-    if m.ips.all? { |ip| up[ip]? == true }
+    if m.ips.any? { |ip| colors[ip]? == AMBER_FILL }
+      @amber += 1
+      return AMBER_FILL
+    end
+    if m.ips.all? { |ip| colors[ip]? == GREEN_FILL }
       @green += 1
       return GREEN_FILL
     end
@@ -615,7 +623,7 @@ pub class Workbook
         tag = cut(css, t.from, t.upto)
         b << cut(css, done, t.from)
         done = t.upto
-        count = t.name == "fills" ? fills + 2 : formats.size + order.size
+        count = t.name == "fills" ? fills + 3 : formats.size + order.size
         if !t.closing
           b << (attribute(tag, "count") ? with_attribute(tag, "count", count.to_s) : tag)
           next
@@ -623,7 +631,7 @@ pub class Workbook
         if t.name == "fills"
           # Etiketlerin ön eki dosyadakiyle aynı olmalı: "</x:fills>" -> "x:".
           x = cut(tag, 2, tag.byte_index("fills") || 2)
-          [GREEN, RED].each do |color|
+          [GREEN, AMBER, RED].each do |color|
             b << "<#{x}fill><#{x}patternFill patternType=\"solid\"><#{x}fgColor rgb=\"#{color}\"/><#{x}bgColor indexed=\"64\"/></#{x}patternFill></#{x}fill>"
           end
         else

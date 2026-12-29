@@ -13,9 +13,9 @@ folder = tempfile.mkdtemp()
 
 def path(name): return os.path.join(folder, name)
 
-def run(source, expect, picked="", clear=""):
+def run(source, expect, picked="", clear="", amber=""):
     done = path("boyali-" + os.path.basename(source))
-    said = subprocess.run([sys.argv[1], source, done, UP, DOWN, picked, clear], capture_output=True, text=True).stdout.strip().split("\n")
+    said = subprocess.run([sys.argv[1], source, done, UP, DOWN, picked, clear, amber], capture_output=True, text=True).stdout.strip().split("\n")
     assert not said[0].startswith("HATA"), (source, said)
     a, b = openpyxl.load_workbook(source, rich_text=True), openpyxl.load_workbook(done, rich_text=True)
     assert a.sheetnames == b.sheetnames
@@ -30,7 +30,7 @@ def run(source, expect, picked="", clear=""):
                 for what in ("font", "border", "alignment", "protection", "number_format"):
                     assert repr(getattr(x, what)) == repr(getattr(y, what)), (x.coordinate, what)
                 if repr(x.fill) != repr(y.fill):
-                    got[f"{one.title}!{x.coordinate}"] = {GREEN: "yeşil", RED: "kırmızı", "00000000": "silindi"}[y.fill.fgColor.rgb]
+                    got[f"{one.title}!{x.coordinate}"] = {GREEN: "yeşil", RED: "kırmızı", "FFFFC000": "turuncu", "00000000": "silindi"}[y.fill.fgColor.rgb]
     assert got == expect, (source, got)
     # Boyanan sayfalar ve styles.xml dışındaki her parça bayt bayt aynı.
     p, q = zipfile.ZipFile(source), zipfile.ZipFile(done)
@@ -83,6 +83,12 @@ w.save(path("gateway.xlsx"))
 said = run(path("gateway.xlsx"), {"Sheet!C1": "yeşil", "Sheet!C2": "kırmızı", "Sheet!C4": "yeşil"})
 assert said == ["C: 4 3 +", "E: 4 1 -", "cihaz 0|10.0.0.1", "cihaz 1|10.0.0.3", "cihaz 2|10.0.0.9", "= 2 1 1"], said
 run(path("gateway.xlsx"), {f"Sheet!E{k}": "yeşil" for k in (1, 2, 3, 4)}, "01")
+
+# Olası sorunlu: turuncu; aynı hücrede erişilemeyen varsa kırmızı.
+w = openpyxl.Workbook(); s = w.active
+for r in ("10.0.0.1", "10.0.0.7", "10.0.0.7 / 10.0.0.1", "10.0.0.7 / 10.0.0.3"): s.append([r])
+w.save(path("turuncu.xlsx"))
+run(path("turuncu.xlsx"), {"Sheet!A1": "yeşil", "Sheet!A2": "turuncu", "Sheet!A3": "turuncu", "Sheet!A4": "kırmızı"}, amber="10.0.0.7")
 
 # 3: xlsxwriter: hücre içi yazı, formülün sonucu, biçimli yazı, resim yerine başka parça.
 try:

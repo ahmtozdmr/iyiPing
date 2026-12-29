@@ -4,7 +4,7 @@ module test/book_test
 import std/file::{File}
 import std/text
 import hosts::{ipv4}
-import book::{Workbook}
+import book::{Workbook, GREEN_FILL, AMBER_FILL, RED_FILL}
 
 data = File.read(Program.args[0])
 book = Workbook.open(data.is_a?(String) ? data : "")
@@ -18,9 +18,11 @@ if (picked = Program.args[4]?) && !picked.empty?
   book.columns.each_with_index { |c, i| c.on = picked[i] == '1' }
 end
 book.entries.each { |e| puts "#{e.name}|#{e.ip}" }
-up = {} of UInt32 => Bool
-Program.args[2].split(',').each { |s| (ip = ipv4(s)) && (up[ip] = true) }
-Program.args[3].split(',').each { |s| (ip = ipv4(s)) && (up[ip] = false) }
+up = {} of UInt32 => Int32
+Program.args[2].split(',').each { |s| (ip = ipv4(s)) && (up[ip] = GREEN_FILL) }
+Program.args[3].split(',').each { |s| (ip = ipv4(s)) && (up[ip] = RED_FILL) }
+# 7. değer: olası sorunlu IP'ler.
+(Program.args[6]? || "").split(',').each { |s| (ip = ipv4(s)) && (up[ip] = AMBER_FILL) }
 made = book.painted(up, Program.args[5]? == "sil")
 if made
   File.write(Program.args[1], made)

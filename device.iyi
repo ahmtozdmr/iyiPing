@@ -50,7 +50,8 @@ pub class Target
   @closed : Array(Int32) = [] of Int32
   # Açıkken bir kez yanıt vermeyen portlar: kapandı denmeden bir daha bakılır.
   @doubt : Array(Int32) = [] of Int32
-  @scanned : Bool = false
+  # Portlarına en az bir tur bakıldı.
+  getter scanned : Bool = false
 
   @@count = 0
 

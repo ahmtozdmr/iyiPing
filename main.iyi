@@ -20,9 +20,12 @@ import ports::{PortAnswer, ask_port, port_answers}
 import column_list::{ColumnsWindow}
 import small_window::{Dialog}
 import port_list::{PortsWindow}
-import book::{Workbook}
+import book::{Workbook, GREEN_FILL, AMBER_FILL, RED_FILL}
 import config::{Settings}
 import win::*
+
+VERSION = "1.4.2"
+GITHUB  = "https://github.com/ahmtozdmr/iyiPing"
 
 # 50 ms'lik bir turda en çok bu kadar ping başlar: saniyede en çok 1000. Daha uzun listede
 # aralık kendiliğinden uzar, port kontrolüne de sıra kalır.
@@ -111,6 +114,7 @@ class App
   @forced : Hash(Int32, Bool) = {} of Int32 => Bool
   # Açık olan küçük pencere.
   @window : Dialog? = nil
+  @link : Void* = NULL
   # İçe aktarılan Excel ve yolu.
   @book : Workbook? = nil
   @book_path : String = ""
@@ -156,7 +160,7 @@ class App
     @every = @settings.every * 1000
     ic = ::LibWin::InitControls.new
     ic.size = 8_u32
-    ic.classes = 0x05_u32 # liste ve durum çubuğu
+    ic.classes = 0x8005_u32 # liste, durum çubuğu ve bağlantı
     ::LibWin.InitCommonControlsEx(pointerof(ic))
     @dpi = ::LibWin.GetDpiForSystem.to_i32
     @widths = WIDTHS.map { |w| px(w) }
@@ -180,9 +184,10 @@ class App
     wc.background = Pointer(Void).new(16_u64) # COLOR_BTNFACE + 1
     wc.class_name = name.to_unsafe
     ::LibWin.RegisterClassExW(pointerof(wc))
-    title = wide("iyiPing")
+    title = wide("iyiPing #{VERSION}")
     # WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN; yeri Windows seçer.
     @main = ::LibWin.CreateWindowExW(0_u32, name.to_unsafe, title.to_unsafe, 0x02CF0000_u32, -2147483648, 0, px(1120), px(620), NULL, 0_u64, @inst, NULL)
+    ::LibWin.DragAcceptFiles(@main, 1)
 
     tab = 0x10000_u32 # WS_TABSTOP
     # WS_EX_CLIENTEDGE, ES_AUTOHSCROLL
@@ -212,6 +217,8 @@ class App
     @shows = make("COMBOBOX", "", tab | 0x200003_u32, ID_SHOW)
     SHOWS.each { |t| send_text(@shows, 0x143_u32, 0_i64, t) }
     send(@shows, 0x14E_u32)
+    # Yeri sağ üst köşe; LWS_RIGHT
+    @link = make("SysLink", "<a>iyiPing #{VERSION} - GitHub</a>", tab | 0x20_u32, 0)
     # LVS_REPORT | LVS_SHOWSELALWAYS | LVS_OWNERDATA
     @list = make("SysListView32", "", tab | 0x1009_u32, ID_LIST, 0x200_u32)
     # Tam satır seçimi, çift arabellek, sütun taşıma, ince çizgiler.
@@ -314,6 +321,9 @@ class App
     when 0x7B_u32 # WM_CONTEXTMENU
       context_menu(Pointer(Void).new(wp), lp)
       return 0_i64
+    when 0x233_u32 # WM_DROPFILES
+      drop_files(dropped(Pointer(Void).new(wp)))
+      return 0_i64
     when 0x4E_u32 # WM_NOTIFY
       return notify(lp)
     end
@@ -343,6 +353,7 @@ class App
     ::LibWin.MoveWindow(@combo, x, y + px(1), px(95), px(220), 1)
     ::LibWin.MoveWindow(@label, x + px(100), y, px(55), bh, 1)
     ::LibWin.MoveWindow(@shows, x + px(160), y + px(1), px(150), px(220), 1)
+    ::LibWin.MoveWindow(@link, w - gap - px(150), gap + px(5), px(150), px(18), 1)
     top = y + bh + gap
     ::LibWin.MoveWindow(@list, gap, top, w - 2 * gap, Math.max(h - (s.bottom - s.top) - top - px(4), 10), 1)
   end
@@ -377,6 +388,10 @@ class App
   def notify(lp : Int64) : Int64
     at = lp.unsafe_to_u64
     hdr = Pointer(::LibWin::NmHdr).new(at)
+    if hdr.value.from == @link && @link.address != 0
+      open_link(@main, GITHUB) if hdr.value.code == -2 || hdr.value.code == -4 # NM_CLICK, NM_RETURN
+      return 0_i64
+    end
     return 0_i64 unless hdr.value.from == @list && @list.address != 0
     case hdr.value.code
     when -177 # LVN_GETDISPINFOW
@@ -618,7 +633,21 @@ class App
   # IP'leri listeye ekler; dosya, sonuçlarıyla geri verilmek üzere bellekte kalır.
   def import_book : Nil
     path = ask_open(@main)
-    return if path.nil?
+    open_book(path) unless path.nil?
+  end
+
+  def drop_files(paths : Array(String)) : Nil
+    # Küçük bir pencere açıkken bırakılan dosya beklemez.
+    return if paths.empty? || @window
+    ::LibWin.SetForegroundWindow(@main)
+    if paths.size > 1
+      tell("Bir seferde bir Excel dosyası bırakın.")
+    else
+      open_book(paths[0])
+    end
+  end
+
+  def open_book(path : String) : Nil
     data = read_bytes(path)
     if data.nil?
       tell("Dosya okunamadı: #{path}")
@@ -696,12 +725,17 @@ class App
       tell("Özgün dosyanın üstüne yazılmaz; başka bir ad verin.")
       return
     end
-    up = {} of UInt32 => Bool
+    colors = {} of UInt32 => Int32
     @targets.each do |t|
-      h = t.health
-      up[t.ip] = h != Health::Down unless t.ip == 0 || h == Health::Waiting
+      next if t.ip == 0
+      case t.health
+      in Health::Up      then colors[t.ip] = GREEN_FILL
+      in Health::Trouble then colors[t.ip] = AMBER_FILL
+      in Health::Down    then colors[t.ip] = RED_FILL
+      in Health::Waiting then nil
+      end
     end
-    data = book.painted(up, clear)
+    data = book.painted(colors, clear)
     if data.nil?
       tell("Bu dosya boyanamadı: biçim bilgisi okunamadı. Excel'de yeniden kaydedip deneyin.")
       return
@@ -711,7 +745,7 @@ class App
       return
     end
     rest = book.blank > 0 ? " #{book.blank} hücrenin sonucu yok, boyanmadı." : ""
-    say("Kaydedildi: #{book.green} yeşil, #{book.red} kırmızı hücre.#{rest} #{file_name(path)}")
+    say("Kaydedildi: #{book.green} yeşil, #{book.amber} turuncu, #{book.red} kırmızı hücre.#{rest} #{file_name(path)}")
   end
 
   def export : Nil
@@ -971,7 +1005,9 @@ class App
       up = 0
       down = 0
       trouble = 0
+      scanned = 0
       @targets.each do |t|
+        scanned += 1 if t.scanned && up?(t)
         case t.health
         in Health::Up      then up += 1
         in Health::Trouble then trouble += 1
@@ -979,7 +1015,14 @@ class App
         in Health::Waiting then nil
         end
       end
-      text = "Toplam #{@targets.size}   |   Erişilen #{up + trouble}   |   Erişilemeyen #{down}   |   Olası sorunlu #{trouble}"
+      # Her cihaz en az bir kez sonuç verince tamamdır.
+      done = up + trouble + down
+      all = @targets.size
+      text = done == all ? "Tamamlandı: #{all} / #{all}" : "Kontrol ediliyor: #{done} / #{all} (%#{done * 100 // all})"
+      if @settings.check_ports && up + trouble > 0 && !numbers.empty?
+        text += "   |   Portlar: #{scanned} / #{up + trouble}"
+      end
+      text += "   |   Erişilen #{up + trouble}   |   Erişilemeyen #{down}   |   Olası sorunlu #{trouble}"
       text += "   |   Gösterilen #{@order.size}" if @show != 0
       text += "   (durduruldu)" unless @running
     end

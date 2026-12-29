@@ -25,16 +25,20 @@ programı. Tek bir exe'dir; kurulum ve yönetici hakkı gerekmez.
 - **Dışa aktar...:** görünen listeyi `.xlsx` ya da `.csv` olarak kaydeder.
 - **İçe aktar...:** bir Excel dosyasındaki (`.xlsx`, `.xlsm`) bütün IP adreslerini, hangi sütunda ve
   sayfada olurlarsa olsunlar listeye ekler. Sonra **Dışa aktar...** aynı dosyanın bir kopyasını verir:
-  erişilen IP'lerin hücresi yeşil, erişilemeyenlerinki kırmızıdır, geri kalan her şey aynı kalır.
+  erişilen IP'lerin hücresi yeşil, olası sorunlularınki turuncu, erişilemeyenlerinki kırmızıdır, geri kalan her şey aynı kalır.
+  Dosyayı pencereye sürükleyip bırakmak da olur.
   Birden çok IP sütunu varsa hangilerinin pingleneceğini sorar; gateway gibi adresi satırdan satıra
   tekrar eden sütunlar işaretsiz gelir. Listenizde zaten renk varsa, dışa aktarırken "satırlardaki eski
   renkleri silerek" seçeneği yalnız sonuçların rengini bırakır.
-  Özgün dosyaya dokunulmaz. Bir hücrede birden çok IP varsa biri bile erişilemiyorsa kırmızı olur.
+  Özgün dosyaya dokunulmaz. Birden çok IP'li hücre en kötüsünün rengini alır.
   Eski `.xls` ve parolalı dosyalar açılmaz.
 - Delete seçili satırları siler. Aynı cihaz ikinci kez eklenmez.
 
 Port kontrolü bağlantı kurup hemen kapatır; büyük bir ağda güvenlik yazılımları bunu port taraması
 sayabilir. İstemezseniz "Portları kontrol et" işaretini kaldırın.
+
+Alt satır ilk turun durumunu gösterir: "Kontrol ediliyor: 340 / 4094 (%8)", her adres en az bir kez
+denenince "Tamamlandı: 4094 / 4094". Sonra kontrol seçilen aralıkla sürer; "Sıfırla" baştan saydırır.
 
 Bir ping 2 saniye, bir port 1 saniye içinde yanıt vermezse başarısız sayılır. Yalnız IPv4.
 Saniyede en çok 1000 ping gönderilir; daha uzun listede aralık kendiliğinden uzar.
