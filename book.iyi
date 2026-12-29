@@ -9,10 +9,13 @@ import std/int
 import std/io::{Memory}
 import std/text
 import std/zip::{ZipError, ZipReader, ZipWriter}
-import hosts::{Entry, ip_text, ips_in, name_heading?}
+import hosts::{Entry, ip_text, ips_in, name_heading?, shared_heading?}
 
 GREEN = "FF92D050"
 RED   = "FFFF7C80"
+NO_FILL    = 0
+GREEN_FILL = 1
+RED_FILL   = 2
 # Açılınca bundan büyük olan dosya okunmaz.
 LIMIT = 800000000_i64
 
@@ -192,24 +195,59 @@ struct Mark
   # Hücrenin açılış etiketinin yeri.
   getter from : Int32
   getter upto : Int32
-  getter style : Int32
   getter ips : Array(UInt32)
+  # Workbook#columns'taki sırası.
+  getter column : Int32
+  # Satırın Page#names'teki sırası.
+  getter row : Int32
 
-  def initialize(@from : Int32, @upto : Int32, @style : Int32, @ips : Array(UInt32))
+  def initialize(@from : Int32, @upto : Int32, @ips : Array(UInt32), @column : Int32, @row : Int32)
   end
 end
 
 struct Page
   getter part : String
   getter marks : Array(Mark)
+  # IP'li satırların <row> yerleri ve cihaz adları.
+  getter rows : Array(Int32)
+  getter names : Array(String)
 
-  def initialize(@part : String, @marks : Array(Mark))
+  def initialize(@part : String, @marks : Array(Mark), @rows : Array(Int32), @names : Array(String))
+  end
+end
+
+# IP bulunan bir sütun.
+pub class IpColumn
+  # "E", başlığı varsa "C: Birincil IP", birden çok sayfa varsa "Şubeler / C".
+  property label : String
+  # IP'li kutu ve farklı adres sayısı.
+  property cells : Int32 = 0
+  getter first : String
+  # Pinglenip boyanacak mı?
+  property on : Bool = true
+  getter heading : String
+  @seen : Hash(UInt32, Bool) = {} of UInt32 => Bool
+
+  def initialize(@label : String, @heading : String, @first : String)
+  end
+
+  def count(ips : Array(UInt32)) : Nil
+    @cells += 1
+    ips.each { |ip| @seen[ip] = true }
+  end
+
+  pub def different : Int32
+    @seen.size
+  end
+
+  # Gateway ve DNS gibi: adresleri satırdan satıra tekrar eder ya da başlığı öyle der.
+  def shared? : Bool
+    shared_heading?(@heading) || (@cells >= 3 && different * 2 <= @cells)
   end
 end
 
 pub class Workbook
-  # Bulunan IP'ler, dosyadaki sırayla, her biri bir kez.
-  getter entries : Array(Entry) = [] of Entry
+  getter columns : Array(IpColumn) = [] of IpColumn
   # Son boyamanın sayıları: yeşil, kırmızı, sonuçsuz hücre.
   getter green : Int32 = 0
   getter red : Int32 = 0
@@ -266,14 +304,60 @@ pub class Workbook
       end
     end
     return "Dosyada çalışma sayfası bulunamadı." if sheets.empty?
-    seen = {} of UInt32 => Bool
+    titles = sheet_titles
     sheets.each do |name|
       xml = part(name)
       return "Bir çalışma sayfası okunamadı; dosya bozuk olabilir." if xml.nil?
-      marks = read_sheet(xml, seen)
-      @pages << Page.new(name, marks) unless marks.empty?
+      page = read_sheet(name, xml, sheets.size > 1 ? "#{titles[name]? || name} / " : "")
+      @pages << page unless page.marks.empty?
     end
+    # Bütün sütunlar tekrar ediyorsa ayırt edilecek bir şey yoktur.
+    @columns.each { |c| c.on = !c.shared? } unless @columns.all? { |c| c.shared? }
     nil
+  end
+
+  # Sayfa dosyası -> sekmedeki adı.
+  def sheet_titles : Hash(String, String)
+    ids = {} of String => String
+    xml = part("xl/workbook.xml") || ""
+    at = 0
+    while t = next_tag(xml, at)
+      at = t.upto
+      next unless t.opens?("sheet")
+      tag = cut(xml, t.from, t.upto)
+      ids[attribute(tag, "r:id") || ""] = plain(attribute(tag, "name") || "")
+    end
+    titles = {} of String => String
+    xml = part("xl/_rels/workbook.xml.rels") || ""
+    at = 0
+    while t = next_tag(xml, at)
+      at = t.upto
+      next unless t.opens?("Relationship")
+      tag = cut(xml, t.from, t.upto)
+      target = attribute(tag, "Target") || ""
+      target = target.starts_with?("/") ? cut(target, 1, target.bytesize) : "xl/#{target}"
+      if title = ids[attribute(tag, "Id") || ""]?
+        titles[target] = title
+      end
+    end
+    titles
+  end
+
+  # IP'ler, dosyadaki sırayla, her biri bir kez; yalnız seçili sütunlardan.
+  pub def entries : Array(Entry)
+    list = [] of Entry
+    seen = {} of UInt32 => Bool
+    @pages.each do |page|
+      page.marks.each do |m|
+        next unless @columns[m.column].on
+        m.ips.each do |ip|
+          next if seen[ip]?
+          seen[ip] = true
+          list << Entry.new(page.names[m.row], ip_text(ip))
+        end
+      end
+    end
+    list
   end
 
   def read_shared(xml : String) : Nil
@@ -290,60 +374,105 @@ pub class Workbook
     end
   end
 
-  def read_sheet(xml : String, seen : Hash(UInt32, Bool)) : Array(Mark)
+  def read_sheet(name : String, xml : String, title : String) : Page
     marks = [] of Mark
-    # Ad başlığının sütunu ("Hostname", "Cihaz"...); yoksa satırdaki ilk yazı ad sayılır.
+    rows = [] of Int32
+    # IP'li satırların yazıları: {sütun, yazı}.
+    texts = [] of Array({String, String})
+    # Ad başlığının sütunu ("Hostname", "Cihaz"...).
     heading = ""
+    # Sütunun son yazısı: ilk IP'ye gelince başlığıdır.
+    above = {} of String => String
+    known = {} of String => Int32
     words = [] of {String, String}
-    found = [] of UInt32
+    row = 0
+    any = false
     at = 0
     while t = next_tag(xml, at)
       at = t.upto
-      if t.closes?("row")
-        if heading.empty? && found.empty? && (h = words.find { |w| name_heading?(w[1]) })
-          heading = h[0]
+      if t.opens?("row")
+        row = t.from
+        any = false
+        words = [] of {String, String}
+      elsif t.closes?("row")
+        if any
+          rows << row
+          texts << words
+        else
+          if heading.empty? && (h = words.find { |w| name_heading?(w[1]) })
+            heading = h[0]
+          end
+          words.each { |w| above[w[0]] = w[1] }
         end
-        named = words.find { |w| heading.empty? || w[0] == heading }
-        found.each do |ip|
-          next if seen[ip]?
-          seen[ip] = true
-          @entries << Entry.new(named ? named[1] : "", ip_text(ip))
-        end
-        words.clear
-        found.clear
       elsif t.opens?("c") && !t.empty
         tag = cut(xml, t.from, t.upto)
-        text = ""
-        while inner = next_tag(xml, at)
-          break if inner.closes?("c")
-          at = inner.upto
-          next if inner.closing || inner.empty
-          if inner.name == "v"
-            stop = next_tag(xml, at)
-            break if stop.nil?
-            text = value(attribute(tag, "t") || "", cut(xml, at, stop.from))
-            at = stop.upto
-          elsif inner.name == "is"
-            stop = inner
-            while (s = next_tag(xml, stop.upto)) && !s.closes?("is")
-              stop = s
-            end
-            text = text_in(xml, at, stop.upto)
-            at = stop.upto
-          end
-        end
-        text = text.strip
+        text, at = cell_text(xml, tag, at)
         next if text.empty?
+        where = column(attribute(tag, "r") || "")
         ips = ips_in(text)
         if ips.empty?
-          words << {column(attribute(tag, "r") || ""), text}
-        else
-          marks << Mark.new(t.from, t.upto, (attribute(tag, "s") || "0").to_i? || 0, ips)
-          found.concat(ips)
+          words << {where, text}
+          next
         end
+        any = true
+        id = known[where]?
+        if id.nil?
+          id = @columns.size
+          known[where] = id
+          said = above[where]? || ""
+          @columns << IpColumn.new("#{title}#{where}#{said.empty? ? "" : ": #{said}"}", said, ip_text(ips[0]))
+        end
+        @columns[id].count(ips)
+        marks << Mark.new(t.from, t.upto, ips, id, rows.size)
       end
     end
-    marks
+    heading = name_column(texts) if heading.empty?
+    names = texts.map { |r| (w = r.find { |x| x[0] == heading }) ? w[1] : "" }
+    Page.new(name, marks, rows, names)
+  end
+
+  # Başlık yoksa adlar, yazıları birbirinden en farklı olan sütundadır; eşitse ilki.
+  def name_column(texts : Array(Array({String, String}))) : String
+    different = {} of String => Hash(String, Bool)
+    order = [] of String
+    texts.each do |r|
+      r.each do |w|
+        set = different[w[0]]?
+        if set.nil?
+          set = {} of String => Bool
+          different[w[0]] = set
+          order << w[0]
+        end
+        set[w[1]] = true
+      end
+    end
+    best = ""
+    order.each { |c| best = c if best.empty? || different[c].size > different[best].size }
+    best
+  end
+
+  # Hücrenin yazısı ve </c>'nin yeri.
+  def cell_text(xml : String, tag : String, at : Int32) : {String, Int32}
+    text = ""
+    while inner = next_tag(xml, at)
+      break if inner.closes?("c")
+      at = inner.upto
+      next if inner.closing || inner.empty
+      if inner.name == "v"
+        stop = next_tag(xml, at)
+        break if stop.nil?
+        text = value(attribute(tag, "t") || "", cut(xml, at, stop.from))
+        at = stop.upto
+      elsif inner.name == "is"
+        stop = inner
+        while (s = next_tag(xml, stop.upto)) && !s.closes?("is")
+          stop = s
+        end
+        text = text_in(xml, at, stop.upto)
+        at = stop.upto
+      end
+    end
+    {text.strip, at}
   end
 
   # Yalnız yazı hücreleri; sayı, tarih, doğru/yanlış "" olur.
@@ -364,38 +493,53 @@ pub class Workbook
   end
 
   # up: IP'nin son durumu; sonucu olmayan IP içinde yoktur. Bir hücredeki IP'lerin hepsi
-  # erişiliyorsa yeşil, biri erişilemiyorsa kırmızı olur. Olmazsa nil.
-  pub def painted(up : Hash(UInt32, Bool)) : String?
+  # erişiliyorsa yeşil, biri erişilemiyorsa kırmızı olur. clear: IP'li satırlardaki eski
+  # zemin renkleri silinir; başlık satırları kalır. Olmazsa nil.
+  pub def painted(up : Hash(UInt32, Bool), clear : Bool = false) : String?
     @green = 0
     @red = 0
     @blank = 0
     css = part(@styles)
     return nil if css.nil?
-    # {eski biçim, renk} -> yeni biçimin sırası.
-    wanted = {} of {Int32, Bool} => Int32
-    order = [] of {Int32, Bool}
-    first = count_styles(css)
-    return nil if first.nil?
+    formats = xfs(css)
+    return nil if formats.empty?
+    filled = formats.map { |f| (attribute(f, "fillId") || "0") != "0" }
+    # {eski biçim, zemin} -> yeni biçimin sırası.
+    wanted = {} of {Int32, Int32} => Int32
+    order = [] of {Int32, Int32}
     changed = {} of String => String
     @pages.each do |page|
       xml = part(page.part)
       return nil if xml.nil?
+      colors = {} of Int32 => Int32
+      page.marks.each do |m|
+        next unless @columns[m.column].on
+        color = color_of(m, up)
+        colors[m.from] = color if color != NO_FILL
+      end
       changed[page.part] = String.build do |b|
-        at = 0
-        page.marks.each do |m|
-          color = color_of(m, up)
-          next if color.nil?
-          key = {m.style, color}
-          id = wanted[key]?
-          if id.nil?
-            id = first + order.size
-            wanted[key] = id
-            order << key
+        done = 0
+        page.rows.each do |from|
+          at = from
+          while (t = next_tag(xml, at)) && !t.closes?("row")
+            at = t.upto
+            next unless t.opens?("c") || t.opens?("row")
+            tag = cut(xml, t.from, t.upto)
+            style = (attribute(tag, "s") || "0").to_i? || 0
+            color = colors[t.from]? || NO_FILL
+            next if color == NO_FILL && !(clear && (filled[style]? || false))
+            key = {style, color}
+            id = wanted[key]?
+            if id.nil?
+              id = formats.size + order.size
+              wanted[key] = id
+              order << key
+            end
+            b << cut(xml, done, t.from) << with_attribute(tag, "s", id.to_s)
+            done = t.upto
           end
-          b << cut(xml, at, m.from) << with_attribute(cut(xml, m.from, m.upto), "s", id.to_s)
-          at = m.upto
         end
-        b << cut(xml, at, xml.bytesize)
+        b << cut(xml, done, xml.bytesize)
       end
     end
     changed[@styles] = with_styles(css, order)
@@ -418,23 +562,17 @@ pub class Workbook
     made.to_s
   end
 
-  def color_of(m : Mark, up : Hash(UInt32, Bool)) : Bool?
+  def color_of(m : Mark, up : Hash(UInt32, Bool)) : Int32
     if m.ips.any? { |ip| up[ip]? == false }
       @red += 1
-      return false
+      return RED_FILL
     end
     if m.ips.all? { |ip| up[ip]? == true }
       @green += 1
-      return true
+      return GREEN_FILL
     end
     @blank += 1
-    nil
-  end
-
-  # cellXfs'teki biçim sayısı.
-  def count_styles(css : String) : Int32?
-    formats = xfs(css)
-    formats.empty? ? nil : formats.size
+    NO_FILL
   end
 
   # cellXfs'in biçimleri; <xf> içindeki hizalama ve koruma dahil.
@@ -457,7 +595,7 @@ pub class Workbook
   end
 
   # İki yeni zemin ve her {biçim, renk} için eski biçimin o zeminli kopyası.
-  def with_styles(css : String, order : Array({Int32, Bool})) : String
+  def with_styles(css : String, order : Array({Int32, Int32})) : String
     formats = xfs(css)
     fills = 0
     depth = false
@@ -493,7 +631,7 @@ pub class Workbook
             old = formats[key[0]]? || formats[0]
             head = next_tag(old, 0)
             next if head.nil?
-            tag2 = with_attribute(cut(old, 0, head.upto), "fillId", (key[1] ? fills : fills + 1).to_s)
+            tag2 = with_attribute(cut(old, 0, head.upto), "fillId", (key[1] == NO_FILL ? 0 : fills + key[1] - 1).to_s)
             b << with_attribute(tag2, "applyFill", "1") << cut(old, head.upto, old.bytesize)
           end
         end

@@ -1,0 +1,56 @@
+# İçe aktarılan Excel'de birden çok IP sütunu varsa: hangileri pinglensin?
+
+@[Unsafe("Win32 denetimleri")]
+module column_list
+
+import std/int
+import std/text
+import book::{IpColumn}
+import small_window::{Dialog}
+import win::*
+
+ID_LIST   = 100
+ID_OK     =   1 # Enter
+ID_CANCEL =   2 # Esc
+
+pub class ColumnsWindow < Dialog
+  # Kapanınca: her sütun için evet ya da hayır; vazgeçildiyse nil.
+  getter result : Array(Bool)? = nil
+
+  def initialize(owner : Void*, font : Void*, dpi : Int32, cls : Array(UInt16), columns : Array(IpColumn))
+    super(owner, font, dpi, cls, "Hangi sütunlardaki IP'ler pinglensin?", 580, 330)
+    @count = columns.size
+    tab = 0x10000_u32
+    # LVS_REPORT | LVS_SHOWSELALWAYS
+    @list = make("SysListView32", "", tab | 0x9_u32, ID_LIST, 12, 12, 543, 200, 0x200_u32)
+    # FULLROWSELECT | CHECKBOXES | DOUBLEBUFFER
+    send(@list, 0x1036_u32, 0_i64, 0x10024_i64)
+    list_column(@list, 0, "Sütun", px(190), false)
+    list_column(@list, 1, "Kutu", px(60), true)
+    list_column(@list, 2, "Farklı IP", px(75), true)
+    list_column(@list, 3, "İlk IP", px(190), false)
+    columns.each_with_index do |c, i|
+      put(i, 0, c.label)
+      put(i, 1, c.cells.to_s)
+      put(i, 2, c.different.to_s)
+      put(i, 3, c.first)
+      check(i, c.on)
+    end
+    make("STATIC", "Gateway gibi tekrar eden sütunlar işaretsiz gelir.", 0_u32, 0, 12, 222, 543, 18)
+    make("BUTTON", "Tamam", tab | 1_u32, ID_OK, 330, 250, 105, 28)
+    make("BUTTON", "İptal", tab, ID_CANCEL, 450, 250, 105, 28)
+    show(@list)
+  end
+
+  pub def command(id : Int32) : Nil
+    case id
+    when ID_OK
+      chosen = (0...@count).to_a.map { |i| checked?(i) }
+      # Hiçbiri seçilmediyse pencere açık kalır.
+      return unless chosen.includes?(true)
+      @result = chosen
+      @closed = true
+    when ID_CANCEL then cancel
+    end
+  end
+end

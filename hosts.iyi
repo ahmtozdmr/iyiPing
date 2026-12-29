@@ -120,6 +120,13 @@ pub def name_heading?(s : String) : Bool
   NAMES.includes?(s.downcase)
 end
 
+SHARED = ["gateway", "default gateway", "gw", "ağ geçidi", "varsayılan ağ geçidi", "dns", "dns 1", "dns 2", "dns1", "dns2", "subnet", "subnet mask", "netmask", "mask", "maske", "alt ağ maskesi"]
+
+# Satırdan satıra ortak olan, cihazın kendisi olmayan adreslerin başlığı.
+pub def shared_heading?(s : String) : Bool
+  SHARED.includes?(s.downcase)
+end
+
 def digit?(b : UInt8) : Bool
   b >= 48_u8 && b <= 57_u8
 end

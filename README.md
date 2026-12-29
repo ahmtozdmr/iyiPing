@@ -26,6 +26,9 @@ programı. Tek bir exe'dir; kurulum ve yönetici hakkı gerekmez.
 - **İçe aktar...:** bir Excel dosyasındaki (`.xlsx`, `.xlsm`) bütün IP adreslerini, hangi sütunda ve
   sayfada olurlarsa olsunlar listeye ekler. Sonra **Dışa aktar...** aynı dosyanın bir kopyasını verir:
   erişilen IP'lerin hücresi yeşil, erişilemeyenlerinki kırmızıdır, geri kalan her şey aynı kalır.
+  Birden çok IP sütunu varsa hangilerinin pingleneceğini sorar; gateway gibi adresi satırdan satıra
+  tekrar eden sütunlar işaretsiz gelir. Listenizde zaten renk varsa, dışa aktarırken "satırlardaki eski
+  renkleri silerek" seçeneği yalnız sonuçların rengini bırakır.
   Özgün dosyaya dokunulmaz. Bir hücrede birden çok IP varsa biri bile erişilemiyorsa kırmızı olur.
   Eski `.xls` ve parolalı dosyalar açılmaz.
 - Delete seçili satırları siler. Aynı cihaz ikinci kez eklenmez.
@@ -53,7 +56,8 @@ Testler (son ikisi Python ve openpyxl ister):
 
 | Dosya | İçindeki |
 | --- | --- |
-| `main.iyi`, `port_list.iyi` | ana pencere ve portlar penceresi |
+| `main.iyi` | ana pencere |
+| `port_list.iyi`, `column_list.iyi`, `small_window.iyi` | portlar ve sütun seçimi pencereleri |
 | `win.iyi`, `system.iyi` | Windows çağrıları |
 | `device.iyi`, `column.iyi` | bir cihazın sayaçları ve tablodaki metinleri |
 | `ping.iyi`, `ports.iyi` | pingler ve port kontrolü |

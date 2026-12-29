@@ -13,9 +13,9 @@ folder = tempfile.mkdtemp()
 
 def path(name): return os.path.join(folder, name)
 
-def run(source, expect):
+def run(source, expect, picked="", clear=""):
     done = path("boyali-" + os.path.basename(source))
-    said = subprocess.run([sys.argv[1], source, done, UP, DOWN], capture_output=True, text=True).stdout.strip().split("\n")
+    said = subprocess.run([sys.argv[1], source, done, UP, DOWN, picked, clear], capture_output=True, text=True).stdout.strip().split("\n")
     assert not said[0].startswith("HATA"), (source, said)
     a, b = openpyxl.load_workbook(source, rich_text=True), openpyxl.load_workbook(done, rich_text=True)
     assert a.sheetnames == b.sheetnames
@@ -30,7 +30,7 @@ def run(source, expect):
                 for what in ("font", "border", "alignment", "protection", "number_format"):
                     assert repr(getattr(x, what)) == repr(getattr(y, what)), (x.coordinate, what)
                 if repr(x.fill) != repr(y.fill):
-                    got[f"{one.title}!{x.coordinate}"] = {GREEN: "yeşil", RED: "kırmızı"}[y.fill.fgColor.rgb]
+                    got[f"{one.title}!{x.coordinate}"] = {GREEN: "yeşil", RED: "kırmızı", "00000000": "silindi"}[y.fill.fgColor.rgb]
     assert got == expect, (source, got)
     # Boyanan sayfalar ve styles.xml dışındaki her parça bayt bayt aynı.
     p, q = zipfile.ZipFile(source), zipfile.ZipFile(done)
@@ -62,13 +62,27 @@ w.save(path("bicimli.xlsx"))
 said = run(path("bicimli.xlsx"), {
     "Şube listesi!B3": "yeşil", "Şube listesi!B4": "yeşil", "Şube listesi!B5": "yeşil",
     "Şube listesi!D3": "kırmızı", "Şube listesi!D4": "kırmızı", "Şube listesi!D5": "kırmızı", "İkinci!C7": "yeşil"})
-assert said == ["ank-1|10.0.0.1", "ank-1|10.0.0.3", "izm-1|10.0.0.2", "izm-1|172.16.4.9", "van-1|192.168.1.5", "mus-1|10.9.9.9", "= 4 3 1"], said
+assert said == ["Şube listesi / B: Birincil: 4 4 +", "Şube listesi / D: Yedek: 3 3 +", "İkinci / C: 1 1 +", "ank-1|10.0.0.1", "ank-1|10.0.0.3", "izm-1|10.0.0.2", "izm-1|172.16.4.9", "van-1|192.168.1.5", "mus-1|10.9.9.9", "= 4 3 1"], said
 
 # 2: tablo (Ctrl+T), başlıksız ad.
 w = openpyxl.Workbook(); s = w.active
 for r in (["Ürün", "Adres"], ["Kapı & kasa", "10.0.0.1"], ["Depo", "10.0.0.3"]): s.append(r)
 s.add_table(Table(displayName="T1", ref="A1:B3")); w.save(path("tablo.xlsx"))
-assert run(path("tablo.xlsx"), {"Sheet!B2": "yeşil", "Sheet!B3": "kırmızı"})[0] == "Kapı & kasa|10.0.0.1"
+assert run(path("tablo.xlsx"), {"Sheet!B2": "yeşil", "Sheet!B3": "kırmızı"})[1] == "Kapı & kasa|10.0.0.1"
+
+# Eski renkler: IP'li satırlarda silinir, başlıkta kalır.
+s0 = {"Şube listesi!B3": "yeşil", "Şube listesi!B4": "yeşil", "Şube listesi!B5": "yeşil", "Şube listesi!C3": "silindi", "Şube listesi!D3": "silindi"}
+w = openpyxl.load_workbook(path("bicimli.xlsx")); w.active["B2"].fill = PatternFill("solid", fgColor="FF1F4E78"); w.save(path("renkli.xlsx"))
+run(path("renkli.xlsx"), s0, "100", "sil")
+
+# Tekrar eden sütunlar: gateway ve maske dışarıda, iki kez geçen cihaz içeride.
+w = openpyxl.Workbook(); s = w.active
+rows = [["Bina", "Merkez", f"10.0.0.{k}", "255.255.255.0", "10.0.0.2"] for k in (1, 3, 9, 1)]
+for k, r in enumerate(rows): r[0] = f"cihaz {k}"; s.append([r[1], r[0]] + r[2:])
+w.save(path("gateway.xlsx"))
+said = run(path("gateway.xlsx"), {"Sheet!C1": "yeşil", "Sheet!C2": "kırmızı", "Sheet!C4": "yeşil"})
+assert said == ["C: 4 3 +", "E: 4 1 -", "cihaz 0|10.0.0.1", "cihaz 1|10.0.0.3", "cihaz 2|10.0.0.9", "= 2 1 1"], said
+run(path("gateway.xlsx"), {f"Sheet!E{k}": "yeşil" for k in (1, 2, 3, 4)}, "01")
 
 # 3: xlsxwriter: hücre içi yazı, formülün sonucu, biçimli yazı, resim yerine başka parça.
 try:

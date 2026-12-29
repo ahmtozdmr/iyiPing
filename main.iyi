@@ -17,6 +17,8 @@ import column::{Col}
 import device::{Health, Target}
 import export::{Sheet}
 import ports::{PortAnswer, ask_port, port_answers}
+import column_list::{ColumnsWindow}
+import small_window::{Dialog}
 import port_list::{PortsWindow}
 import book::{Workbook}
 import config::{Settings}
@@ -57,6 +59,7 @@ ID_DELETE  = 25
 ID_ALL     = 26
 ID_IMPORT  = 27
 ID_PAINT   = 28
+ID_REPAINT = 29
 
 GREEN = 0x3C8A12_u32 # COLORREF: 0xBBGGRR
 RED   = 0x2B2BC8_u32
@@ -106,7 +109,8 @@ class App
   @ports_busy : Int32 = 0
   # Elle istenen kontrollerin cihazları (Target#serial).
   @forced : Hash(Int32, Bool) = {} of Int32 => Bool
-  @ports_window : PortsWindow? = nil
+  # Açık olan küçük pencere.
+  @window : Dialog? = nil
   # İçe aktarılan Excel ve yolu.
   @book : Workbook? = nil
   @book_path : String = ""
@@ -239,7 +243,7 @@ class App
   def run : Nil
     m = ::LibWin::Msg.new
     while ::LibWin.GetMessageW(pointerof(m), NULL, 0_u32, 0_u32) > 0
-      window = @ports_window
+      window = @window
       next if window.nil? && m.message == 0x100_u32 && key(m.wparam.to_i32)
       next if ::LibWin.IsDialogMessageW(window ? window.handle : @main, pointerof(m)) != 0
       ::LibWin.TranslateMessage(pointerof(m))
@@ -278,12 +282,12 @@ class App
   def message(hwnd : Void*, msg : UInt32, wp : UInt64, lp : Int64) : Int64
     # @main kurulurken gelen iletiler de onundur.
     if @main.address != 0 && hwnd != @main
-      if (window = @ports_window) && hwnd == window.handle
+      if (window = @window) && hwnd == window.handle
         if msg == 0x111_u32
           window.command((wp & 0xFFFF_u64).to_i32)
           return 0_i64
         elsif msg == 0x10_u32 # WM_CLOSE
-          window.close(nil)
+          window.cancel
           return 0_i64
         end
       end
@@ -625,17 +629,27 @@ class App
       tell(book)
       return
     end
-    if book.entries.empty?
+    if book.columns.empty?
       tell("Dosyanın hücrelerinde IP adresi bulunamadı.")
       return
     end
     @book = book
     @book_path = path
+    if book.columns.size > 1
+      @window = ColumnsWindow.new(@main, @font, @dpi, @class_name, book.columns)
+      ::LibWin.EnableWindow(@main, 0)
+    else
+      add_book(book)
+    end
+  end
+
+  def add_book(book : Workbook) : Nil
+    found = book.entries
     known = {} of UInt32 => Bool
     @targets.each { |t| known[t.ip] = true }
     # Listede başka bir adla duran IP yeniden eklenmez.
-    add(book.entries.reject { |e| known[ipv4(e.ip) || 0_u32]? == true })
-    say("#{file_name(path)}: #{book.entries.size} IP bulundu. Sonuçlar gelince \"Dışa aktar...\" ile boyanmış kopyasını alın.")
+    add(found.reject { |e| known[ipv4(e.ip) || 0_u32]? == true })
+    say("#{file_name(@book_path)}: #{found.size} IP bulundu. Sonuçlar gelince \"Dışa aktar...\" ile boyanmış kopyasını alın.")
   end
 
   def tell(text : String) : Nil
@@ -659,14 +673,17 @@ class App
     ::LibWin.GetWindowRect(@upper[4], pointerof(r))
     m = Menu.new
     m.add(ID_PAINT, "Excel'i boyanmış olarak: #{file_name(@book_path)}")
+    m.add(ID_REPAINT, "Excel'i boyanmış olarak, satırlardaki eski renkleri silerek")
+    m.line
     m.add(ID_EXPORT, "Ekrandaki listeyi")
     case m.show(@main, r.left, r.bottom)
-    when ID_PAINT  then export_book
-    when ID_EXPORT then export
+    when ID_PAINT   then export_book(false)
+    when ID_REPAINT then export_book(true)
+    when ID_EXPORT  then export
     end
   end
 
-  def export_book : Nil
+  def export_book(clear : Bool) : Nil
     book = @book
     return if book.nil?
     name = file_name(@book_path)
@@ -684,7 +701,7 @@ class App
       h = t.health
       up[t.ip] = h != Health::Down unless t.ip == 0 || h == Health::Waiting
     end
-    data = book.painted(up)
+    data = book.painted(up, clear)
     if data.nil?
       tell("Bu dosya boyanamadı: biçim bilgisi okunamadı. Excel'de yeniden kaydedip deneyin.")
       return
@@ -729,19 +746,30 @@ class App
   end
 
   def edit_ports : Nil
-    @ports_window = PortsWindow.new(@main, @font, @dpi, @class_name, @settings.ports)
+    @window = PortsWindow.new(@main, @font, @dpi, @class_name, @settings.ports)
     ::LibWin.EnableWindow(@main, 0)
   end
 
   # Pencere, düğmesinin iletisi bittikten sonra kapatılır.
-  def close_ports(window : PortsWindow) : Nil
-    @ports_window = nil
+  def close_window(window : Dialog) : Nil
+    @window = nil
     ::LibWin.EnableWindow(@main, 1)
     ::LibWin.DestroyWindow(window.handle)
     ::LibWin.SetFocus(@list)
-    if ports = window.result
-      @settings.ports = ports
-      ports_changed
+    if window.is_a?(PortsWindow)
+      if ports = window.result
+        @settings.ports = ports
+        ports_changed
+      end
+    elsif window.is_a?(ColumnsWindow)
+      chosen = window.result
+      book = @book
+      if chosen.nil? || book.nil?
+        @book = nil
+      else
+        chosen.each_with_index { |on, i| book.columns[i].on = on }
+        add_book(book)
+      end
     end
   end
 
@@ -962,8 +990,8 @@ class App
   def tick : Nil
     t = ticks
     @leaving = @leaving.reject { |x| x.poll; !x.looking? }
-    if (window = @ports_window) && window.closed
-      close_ports(window)
+    if (window = @window) && window.closed
+      close_window(window)
     end
     came = answers
     open = port_answers

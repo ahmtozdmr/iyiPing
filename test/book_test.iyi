@@ -12,11 +12,16 @@ if book.is_a?(String)
   puts "HATA #{book}"
   exit 0
 end
+# 5. değer: sütun seçimi ("101"), 6.: "sil".
+book.columns.each { |c| puts "#{c.label}: #{c.cells} #{c.different} #{c.on ? "+" : "-"}" }
+if (picked = Program.args[4]?) && !picked.empty?
+  book.columns.each_with_index { |c, i| c.on = picked[i] == '1' }
+end
 book.entries.each { |e| puts "#{e.name}|#{e.ip}" }
 up = {} of UInt32 => Bool
 Program.args[2].split(',').each { |s| (ip = ipv4(s)) && (up[ip] = true) }
 Program.args[3].split(',').each { |s| (ip = ipv4(s)) && (up[ip] = false) }
-made = book.painted(up)
+made = book.painted(up, Program.args[5]? == "sil")
 if made
   File.write(Program.args[1], made)
   puts "= #{book.green} #{book.red} #{book.blank}"

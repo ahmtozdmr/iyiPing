@@ -1,0 +1,66 @@
+# İşaret kutulu bir listesi olan küçük pencerelerin ortak yanı.
+
+@[Unsafe("Win32 denetimleri")]
+module small_window
+
+import std/int
+import std/text
+import win::*
+
+pub class Dialog
+  getter handle : Void* = NULL
+  getter closed : Bool = false
+  @list : Void* = NULL
+
+  def initialize(owner : Void*, @font : Void*, @dpi : Int32, cls : Array(UInt16), title : String, width : Int32, height : Int32 = 470)
+    text = wide(title)
+    r = ::LibWin::RectI.new
+    ::LibWin.GetWindowRect(owner, pointerof(r))
+    # WS_CAPTION | WS_SYSMENU | WS_POPUP; WS_EX_DLGMODALFRAME
+    @handle = ::LibWin.CreateWindowExW(1_u32, cls.to_unsafe, text.to_unsafe, 0x80C80000_u32, r.left + px(120), r.top + px(60), px(width), px(height), owner, 0_u64, ::LibWin.GetModuleHandleW(Pointer(UInt16).new(0_u64)), NULL)
+  end
+
+  def show(focus : Void*) : Nil
+    ::LibWin.ShowWindow(@handle, 1)
+    ::LibWin.SetFocus(focus)
+  end
+
+  def px(n : Int32) : Int32
+    n * @dpi // 96
+  end
+
+  def make(cls : String, text : String, style : UInt32, id : Int32, x : Int32, y : Int32, w : Int32, h : Int32, ex : UInt32 = 0_u32) : Void*
+    c = control(@handle, @font, cls, text, style, id, ex)
+    ::LibWin.MoveWindow(c, px(x), px(y), px(w), px(h), 1)
+    c
+  end
+
+  def put(row : Int32, column : Int32, text : String) : Nil
+    t = wide(text)
+    item = ::LibWin::LvItem.new
+    item.mask = 1_u32
+    item.item = row
+    item.sub_item = column
+    item.text = t.to_unsafe
+    # LVM_INSERTITEMW, LVM_SETITEMTEXTW
+    send(@list, column == 0 ? 0x104D_u32 : 0x1074_u32, column == 0 ? 0_i64 : row.to_i64, pointerof(item).address.unsafe_to_i64)
+  end
+
+  def check(row : Int32, on : Bool) : Nil
+    item = ::LibWin::LvItem.new
+    item.state = on ? 0x2000_u32 : 0x1000_u32 # LVIS_STATEIMAGEMASK
+    item.state_mask = 0xF000_u32
+    send(@list, 0x102B_u32, row.to_i64, pointerof(item).address.unsafe_to_i64)
+  end
+
+  def checked?(row : Int32) : Bool
+    send(@list, 0x102C_u32, row.to_i64, 0xF000_i64) == 0x2000_i64
+  end
+
+  pub def command(id : Int32) : Nil
+  end
+
+  pub def cancel : Nil
+    @closed = true
+  end
+end
