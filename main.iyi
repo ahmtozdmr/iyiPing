@@ -22,9 +22,10 @@ import small_window::{Dialog}
 import port_list::{PortsWindow}
 import book::{Workbook, GREEN_FILL, AMBER_FILL, RED_FILL}
 import config::{Settings}
+import version::{newer?}
 import win::*
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 GITHUB  = "https://github.com/ahmtozdmr/iyiPing"
 
 # 50 ms'lik bir turda en çok bu kadar ping başlar: saniyede en çok 1000. Daha uzun listede
@@ -115,6 +116,9 @@ class App
   # Açık olan küçük pencere.
   @window : Dialog? = nil
   @link : Void* = NULL
+  @link_to : String = GITHUB
+  # Son sürüm soruldu, yanıt bekleniyor.
+  @asking_latest : Bool = true
   # İçe aktarılan Excel ve yolu.
   @book : Workbook? = nil
   @book_path : String = ""
@@ -217,7 +221,7 @@ class App
     @shows = make("COMBOBOX", "", tab | 0x200003_u32, ID_SHOW)
     SHOWS.each { |t| send_text(@shows, 0x143_u32, 0_i64, t) }
     send(@shows, 0x14E_u32)
-    # Yeri sağ üst köşe; LWS_RIGHT
+    # Yeri sağda, düğmelerin yanında; LWS_RIGHT
     @link = make("SysLink", "<a>iyiPing #{VERSION} - GitHub</a>", tab | 0x20_u32, 0)
     # LVS_REPORT | LVS_SHOWSELALWAYS | LVS_OWNERDATA
     @list = make("SysListView32", "", tab | 0x1009_u32, ID_LIST, 0x200_u32)
@@ -229,6 +233,7 @@ class App
     refresh
     ::LibWin.ShowWindow(@main, 1)
     ::LibWin.SetFocus(@edit)
+    ::LibUpdate.update_start
     ::LibWin.SetTimer(@main, 1_u64, 50_u32, NULL)
   end
 
@@ -353,7 +358,7 @@ class App
     ::LibWin.MoveWindow(@combo, x, y + px(1), px(95), px(220), 1)
     ::LibWin.MoveWindow(@label, x + px(100), y, px(55), bh, 1)
     ::LibWin.MoveWindow(@shows, x + px(160), y + px(1), px(150), px(220), 1)
-    ::LibWin.MoveWindow(@link, w - gap - px(150), gap + px(5), px(150), px(18), 1)
+    ::LibWin.MoveWindow(@link, w - gap - px(150), y + px(5), px(150), px(18), 1)
     top = y + bh + gap
     ::LibWin.MoveWindow(@list, gap, top, w - 2 * gap, Math.max(h - (s.bottom - s.top) - top - px(4), 10), 1)
   end
@@ -389,7 +394,7 @@ class App
     at = lp.unsafe_to_u64
     hdr = Pointer(::LibWin::NmHdr).new(at)
     if hdr.value.from == @link && @link.address != 0
-      open_link(@main, GITHUB) if hdr.value.code == -2 || hdr.value.code == -4 # NM_CLICK, NM_RETURN
+      open_link(@main, @link_to) if hdr.value.code == -2 || hdr.value.code == -4 # NM_CLICK, NM_RETURN
       return 0_i64
     end
     return 0_i64 unless hdr.value.from == @list && @list.address != 0
@@ -1030,8 +1035,21 @@ class App
     set_text(@status, " #{text}")
   end
 
+  # Yeni sürüm varsa bağlantı onu gösterir; hiçbir şey kendiliğinden inmez.
+  def look_latest : Nil
+    tag = latest_tag
+    return if tag.nil?
+    @asking_latest = false
+    return unless newer?(tag, VERSION)
+    number = tag.gsub("v", "")
+    @link_to = "#{GITHUB}/releases/latest"
+    set_text(@link, "<a>Yeni sürüm: #{number}</a>")
+    say("iyiPing #{number} yayımlandı. İndirmek için sağ üstteki \"Yeni sürüm\" bağlantısına basın.")
+  end
+
   def tick : Nil
     t = ticks
+    look_latest if @asking_latest
     @leaving = @leaving.reject { |x| x.poll; !x.looking? }
     if (window = @window) && window.closed
       close_window(window)

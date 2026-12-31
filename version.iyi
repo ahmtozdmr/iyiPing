@@ -1,0 +1,31 @@
+# Sürüm numaralarının karşılaştırılması.
+
+module version
+
+import std/int
+import std/math::{Math}
+import std/text
+
+def numbers(s : String) : Array(Int32)?
+  t = s.starts_with?("v") ? s.split('v', 2)[1] : s
+  out = [] of Int32
+  t.split('.').each do |p|
+    n = p.to_i?
+    return nil if n.nil? || n < 0
+    out << n
+  end
+  out
+end
+
+# "v1.10.0", "1.9.2"den yeni mi? Numara olmayan bir etiket yeni sayılmaz.
+pub def newer?(tag : String, than : String) : Bool
+  a = numbers(tag)
+  b = numbers(than)
+  return false if a.nil? || b.nil?
+  Math.max(a.size, b.size).times do |i|
+    x = a[i]? || 0
+    y = b[i]? || 0
+    return x > y if x != y
+  end
+  false
+end

@@ -12,6 +12,8 @@ programı. Tek bir exe'dir; kurulum ve yönetici hakkı gerekmez.
 2. Excel'de hostname ve IP sütunlarını kopyalayıp programda Ctrl+V'ye basın.
 3. Elle eklemek için üstteki alana `hostname`, `IP`, `hostname,IP` ya da `10.0.0.0/24` yazıp Enter'a basın.
 
+- **Yapıştırma:** IP satırın neresinde olursa olsun alınır, kalan yazı ad olur: `10.0.0.1 – Kamera 1`,
+  `Kamera 1 (10.0.0.1)`. Boş satırlar atlanır.
 - **Subnet:** /20 ile /32 arası; bütün adresler listeye eklenir.
 - **Renkler:** yeşil erişiliyor, turuncu olası sorunlu, kırmızı erişilemiyor, gri bekliyor.
 - **Göster:** yalnız erişilenleri, erişilemeyenleri ya da olası sorunluları listeler. Olası sorunlu,
@@ -32,6 +34,8 @@ programı. Tek bir exe'dir; kurulum ve yönetici hakkı gerekmez.
   renkleri silerek" seçeneği yalnız sonuçların rengini bırakır.
   Özgün dosyaya dokunulmaz. Birden çok IP'li hücre en kötüsünün rengini alır.
   Eski `.xls` ve parolalı dosyalar açılmaz.
+- **Yeni sürüm:** program açılırken GitHub'daki son sürüme bakar, daha yenisi varsa sağ üstte bağlantısını
+  gösterir. Kendiliğinden bir şey indirmez; internet yoksa sessizce geçer.
 - Delete seçili satırları siler. Aynı cihaz ikinci kez eklenmez.
 
 Port kontrolü bağlantı kurup hemen kapatır; büyük bir ağda güvenlik yazılımları bunu port taraması
@@ -50,19 +54,21 @@ Sütun, port ve aralık seçimleri değişirse exe'nin yanındaki `iyiPing.ini`'
 
     ./build.sh iyiPing.exe --release -O s
 
-Testler (son ikisi Python ve openpyxl ister):
+Testler (export ve book testleri Python ve openpyxl ister):
 
     iyi run test/hosts_test.iyi
     iyi run test/ports_test.iyi
     iyi run test/config_test.iyi
     iyi run test/export_test.iyi | python3 test/check_export.py
     iyi build test/book_test.iyi -o book_test && python3 test/check_book.py ./book_test
+    iyi run test/version_test.iyi
 
 | Dosya | İçindeki |
 | --- | --- |
 | `main.iyi` | ana pencere |
 | `port_list.iyi`, `column_list.iyi`, `small_window.iyi` | portlar ve sütun seçimi pencereleri |
 | `win.iyi`, `system.iyi` | Windows çağrıları |
+| `version.iyi`, `win/update.c` | yeni sürüm kontrolü |
 | `device.iyi`, `column.iyi` | bir cihazın sayaçları ve tablodaki metinleri |
 | `ping.iyi`, `ports.iyi` | pingler ve port kontrolü |
 | `hosts.iyi` | yapıştırılan metni ve subnet'i okuma |

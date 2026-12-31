@@ -46,4 +46,23 @@ expect found("sunucu (10.0.0.1), yedek 10.0.0.2."), "10.0.0.1|10.0.0.2"
 expect found("10.0.0.5/24"), "10.0.0.5"
 expect found("10.0.0.0/24 255.255.255.0 v1.2.3.4 1.2.3.4.5 10.0.0.300 0.0.0.0"), ""
 expect found("http://10.0.0.7:8080/a çğ10.0.0.8"), "10.0.0.7|10.0.0.8"
+
+# IP yazının içinde: ayraç, boşluk ve görünmez karakter ne olursa olsun.
+expect show("10.0.0.1 – NVR\n\n  \n\u{A0}\n10.0.0.2 – Giriş LC/ZC 1\n \u{200B}\n"), "NVR=10.0.0.1|Giriş LC/ZC 1=10.0.0.2"
+["10.0.0.1 — Kamera 1", "10.0.0.1 - Kamera 1", "10.0.0.1-Kamera 1", "10.0.0.1: Kamera 1", "10.0.0.1 Kamera 1", "10.0.0.1|Kamera 1",
+ "10.0.0.1\u{A0}–\u{202F}Kamera 1", "\u{FEFF}10.0.0.1\u{200B} – Kamera 1", "• 10.0.0.1 → Kamera 1", "3) 10.0.0.1 = Kamera 1",
+ "Kamera 1 (10.0.0.1)", "Kamera 1 – 10.0.0.1", "[10.0.0.1] Kamera 1", "IP: 10.0.0.1 - Kamera 1", "10.0.0.1 (Kamera 1)",
+ "http://10.0.0.1:8080/giris Kamera 1", "10.0.0.1:554 – Kamera 1", "10.0.0.1/24 – Kamera 1", "10.0.0.1 255.255.255.0 Kamera 1",
+ "Kamera 1\t(10.0.0.1)", "10.0.0.1 – Kamera 1\tMerkez", "Kamera 1\t255.255.255.0\t10.0.0.1", "10.0.0.1Kamera 1", "\"10.0.0.1 – Kamera 1\""].each do |s|
+  expect show(s), "Kamera 1=10.0.0.1"
+end
+expect show("NVR10.0.0.1"), "NVR=10.0.0.1"
+expect show("10.0.0.1 – Kamera, giriş (arka)"), "Kamera, giriş (arka)=10.0.0.1"
+expect show("NVR 10.0.0.1 / 10.0.0.2"), "NVR=10.0.0.1|NVR=10.0.0.2"
+expect show("Ofis ağı – 10.0.0.0/30"), "Ofis ağı=10.0.0.1|Ofis ağı=10.0.0.2"
+expect show("Ofis ağı – 10.0.0.0/8"), "10.0.0.0/8="
+expect show("10.0.0.300 – NVR"), "10.0.0.300="
+expect show("(10.0.0.1)"), "=10.0.0.1"
+expect show("10.0.0.5.ornek.com"), "10.0.0.5.ornek.com="
+expect show("sw1.ornek.com"), "sw1.ornek.com="
 puts "hosts ok"

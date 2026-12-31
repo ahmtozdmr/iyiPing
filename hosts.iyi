@@ -1,5 +1,6 @@
 # Yapıştırılan ya da yazılan metinden cihaz listesi: Excel'den sekmeyle ayrılmış sütunlar,
-# "hostname,ip", "hostname;ip", "hostname ip" satırları, tek sütun ya da "10.0.0.0/24".
+# "hostname,ip", "hostname;ip", "hostname ip" satırları, tek sütun, "10.0.0.0/24" ya da içinde
+# IP geçen herhangi bir yazı: "10.0.0.1 – Kamera 1".
 
 module hosts
 
@@ -74,9 +75,27 @@ def cells(line : String) : Array(String)
   line.split(sep).map { |c| clean(c) }
 end
 
-# Boşluk, Excel'in tırnakları ve bölünmez boşluk olmadan.
+# Boşluk ve Excel'in tırnakları olmadan.
 def clean(s : String) : String
-  s.gsub('\u{A0}', ' ').gsub('"', ' ').strip
+  s.gsub('"', ' ').strip
+end
+
+# Web sayfalarından ve belgelerden gelen özel boşluklar ve görünmez karakterler.
+def plain_spaces(s : String) : String
+  String.build do |b|
+    s.each_char do |c|
+      n = c.ord
+      if n == 0xA0 || n == 0x1680 || (n >= 0x2000 && n <= 0x200A) || n == 0x202F || n == 0x205F || n == 0x3000
+        b << ' '
+      elsif n == 0x0B || n == 0x0C || n == 0x85 || n == 0x2028 || n == 0x2029
+        b << '\n'
+      elsif n == 0xAD || (n >= 0x200B && n <= 0x200F) || (n >= 0x202A && n <= 0x202E) || (n >= 0x2060 && n <= 0x206F) || n == 0xFEFF
+        next
+      else
+        b << c
+      end
+    end
+  end
 end
 
 HEADINGS = ["host", "hostname", "host name", "host adı", "ad", "adı", "cihaz", "name", "sunucu", "bilgisayar", "ip", "ip address", "ip adresi", "ip adres"]
@@ -87,7 +106,7 @@ end
 
 pub def parse(text : String) : Array(Entry)
   out = [] of Entry
-  text.gsub("\r\n", "\n").gsub('\r', '\n').split('\n').each do |line|
+  plain_spaces(text).gsub("\r\n", "\n").gsub('\r', '\n').split('\n').each do |line|
     filled = cells(line).reject { |c| c.empty? }
     next if filled.empty?
     # Başlık satırı; bu programdan kopyalanan tablonun başlığı da.
@@ -97,21 +116,118 @@ pub def parse(text : String) : Array(Entry)
       words = filled[0].split(' ').reject { |w| w.empty? }
       filled = words if words.size == 2 && words.any? { |w| address?(w) }
     end
-    ip = filled.find { |c| address?(c) }
+    ip = filled.find { |c| address?(c) && !mask?(c) } || filled.find { |c| address?(c) }
     if ip
-      name = filled.find { |c| c != ip } || ""
+      name = filled.find { |c| !address?(c) } || filled.find { |c| c != ip && !mask?(c) } || ""
       if many = subnet(ip)
         many.each { |one| out << Entry.new(filled.size == 2 ? name : "", one) }
       else
         out << Entry.new(name, ip)
       end
-    else
+      next
+    end
+    # IP bir yazının içinde. Excel'de yalnız kendi hücresinin yazısı ad olur.
+    whole = line.includes?("\t") ? (filled.find { |c| !spots(c).empty? } || filled[0]) : clean(line)
+    found = spots(whole)
+    if found.empty?
       # Adın yanında bozuk bir IP: ada bakılmaz, IP bildirilir.
-      wrong = filled.find { |c| bad_ip?(c) && (c.split('.').size == 4 || c.includes?("/")) }
+      wrong = filled.find { |c| broken?(c) } || whole.split(' ').map { |w| trim(w) }.find { |w| broken?(w) }
       out << Entry.new(wrong || filled[0], "")
+      next
+    end
+    name = around(whole, found)
+    name = filled.find { |c| c != whole && !mask?(c) } || "" if name.empty? && line.includes?("\t")
+    found.each do |x|
+      if x.bits == 0
+        out << Entry.new(name, ip_text(x.ip))
+      elsif many = subnet("#{ip_text(x.ip)}/#{x.bits}")
+        many.each { |one| out << Entry.new(name, one) }
+      else
+        out << Entry.new("#{ip_text(x.ip)}/#{x.bits}", "")
+      end
     end
   end
   out
+end
+
+def broken?(s : String) : Bool
+  bad_ip?(s) && (s.split('.').size == 4 || (s.includes?("/") && s.includes?(".")))
+end
+
+# 255.255.255.0 gibi: cihaz adresi olamaz.
+def mask?(s : String) : Bool
+  (ip = ipv4(s)) ? !device?(ip) : false
+end
+
+def device?(ip : UInt32) : Bool
+  first = ip >> 24
+  first != 0_u32 && first <= 223_u32
+end
+
+EDGES = " \t-–—−‐‑‒―:;,|/\\=<>•·*→←➜'’_#.()[]{}"
+
+def edge?(c : Char) : Bool
+  EDGES.includes?(c.to_s)
+end
+
+def closer?(c : Char) : Bool
+  c == ')' || c == ']' || c == '}'
+end
+
+def trim(s : String) : String
+  chars = s.chars
+  from = 0
+  upto = chars.size
+  while from < upto && edge?(chars[from])
+    from += 1
+  end
+  # Sondaki "(giriş)" bozulmaz.
+  while upto > from && edge?(chars[upto - 1]) && !closer?(chars[upto - 1])
+    upto -= 1
+  end
+  t = String.build { |b| (from...upto).each { |i| b << chars[i] } }
+  # Eşi baştan atılmış parantez: "yedek)".
+  t = t.gsub("(", "").gsub(")", "") if t.count('(') != t.count(')')
+  t = t.gsub("[", "").gsub("]", "") if t.count('[') != t.count(']')
+  t = t.gsub("{", "").gsub("}", "") if t.count('{') != t.count('}')
+  t.strip
+end
+
+# "10.0.0.1 255.255.255.0 Kamera": maske ada girmez.
+def unmasked(s : String) : String
+  s.split(' ').reject { |w| mask?(w) }.join(" ")
+end
+
+# Adreslerin çevresindeki yazı: "10.0.0.1 – Kamera 1" -> "Kamera 1".
+def around(s : String, found : Array(Spot)) : String
+  b = s.bytes
+  parts = [] of String
+  at = 0
+  found.each do |x|
+    before = String.new(b, at, x.from - at)
+    at = x.upto
+    link = before.ends_with?("://")
+    if link
+      words = before.split(' ')
+      before = words.first(words.size - 1).join(" ")
+    end
+    # ":8080" ve bağlantının kalanı ada girmez.
+    if at + 1 < b.size && b[at] == 58_u8 && digit?(b[at + 1])
+      at += 1
+      while at < b.size && digit?(b[at])
+        at += 1
+      end
+    end
+    while link && at < b.size && b[at] != 32_u8
+      at += 1
+    end
+    parts << trim(unmasked(before))
+  end
+  parts << trim(unmasked(String.new(b, at, b.size - at)))
+  parts = parts.reject { |p| p.empty? || ["ip", "ip adresi", "ip address"].includes?(p.downcase) }
+  # Satır başındaki sıra numarası: "1) 10.0.0.1 Kamera".
+  parts = parts.last(parts.size - 1) if parts.size > 1 && parts[0].size <= 4 && parts[0].to_i?
+  parts.join(" ")
 end
 
 NAMES = ["host", "hostname", "host name", "host adı", "ad", "adı", "cihaz", "cihaz adı", "name", "device", "sunucu", "sunucu adı", "sunucu adi", "bilgisayar", "bilgisayar adı", "bilgisayar adi"]
@@ -135,10 +251,33 @@ def letter?(b : UInt8) : Bool
   (b >= 65_u8 && b <= 90_u8) || (b >= 97_u8 && b <= 122_u8) || b == 95_u8
 end
 
+# Bir yazıda geçen adres.
+pub struct Spot
+  getter ip : UInt32
+  # Yazıdaki yeri, bayt olarak; "/24" varsa o da içindedir.
+  getter from : Int32
+  getter upto : Int32
+  # Ağ adresiyse (10.0.0.0/24) 24, cihaz adresiyse 0.
+  getter bits : Int32
+
+  def initialize(@ip : UInt32, @from : Int32, @upto : Int32, @bits : Int32)
+  end
+end
+
 # Bir yazının içindeki cihaz adresleri: "sunucu (10.0.0.1)", "10.0.0.1 / 10.0.0.2". Ağ adresi
 # (10.0.0.0/24), ağ maskesi (255.255.255.0) ve "v1.2.3.4" sayılmaz; "10.0.0.5/24" sayılır.
 pub def ips_in(s : String) : Array(UInt32)
-  out = [] of UInt32
+  scan(s, false).select { |x| x.bits == 0 }.map { |x| x.ip }
+end
+
+# Harfe bitişik adres ("NVR10.0.0.5") yalnız başka adres yoksa sayılır.
+def spots(s : String) : Array(Spot)
+  found = scan(s, false)
+  found.empty? ? scan(s, true) : found
+end
+
+def scan(s : String, glued : Bool) : Array(Spot)
+  out = [] of Spot
   b = s.bytes
   i = 0
   while i < b.size
@@ -154,22 +293,37 @@ pub def ips_in(s : String) : Array(UInt32)
     while b[upto - 1] == 46_u8
       upto -= 1
     end
-    next if from > 0 && (letter?(b[from - 1]) || b[from - 1] == 46_u8)
-    next if i < b.size && letter?(b[i])
+    if from > 0
+      last = b[from - 1]
+      next if last == 46_u8
+      # "v1.2.3.4" sürümdür.
+      next if letter?(last) && (!glued || last == 118_u8 || last == 86_u8)
+    end
+    # "10.0.0.5.ornek.com" bir addır.
+    next if i < b.size && letter?(b[i]) && (!glued || upto != i || dotted?(b, i))
     ip = ipv4(String.new(b, from, upto - from))
-    next if ip.nil?
-    first = ip >> 24
-    next if first == 0_u32 || first > 223_u32
+    next if ip.nil? || !device?(ip)
+    net = 0
     if i + 1 < b.size && b[i] == 47_u8 && digit?(b[i + 1])
       n = i + 1
       while n < b.size && digit?(b[n])
         n += 1
       end
       bits = String.new(b, i + 1, n - i - 1).to_i?
+      upto = n
       i = n
-      next if bits && bits < 31 && ip.to_i64 % (1_i64 << (32 - bits)) == 0
+      net = bits if bits && bits < 31 && ip.to_i64 % (1_i64 << (32 - bits)) == 0
     end
-    out << ip unless out.includes?(ip)
+    out << Spot.new(ip, from, upto, net) unless out.any? { |x| x.ip == ip && x.bits == net }
   end
   out
+end
+
+# i'deki sözcükte nokta var mı?
+def dotted?(b, i : Int32) : Bool
+  while i < b.size && b[i] != 32_u8
+    return true if b[i] == 46_u8
+    i += 1
+  end
+  false
 end

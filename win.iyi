@@ -5,6 +5,12 @@ module win
 
 import std/int
 
+# win/update.c
+lib ::LibUpdate
+  fun update_start : Void
+  fun update_tag : UInt8*
+end
+
 @[Link("user32")]
 @[Link("gdi32")]
 @[Link("kernel32")]
@@ -383,6 +389,19 @@ pub def ask_open(owner : Void*) : String?
   s.file_max = 1024_u32
   s.flags = 0x8180C_u32 # EXPLORER, FILEMUSTEXIST, PATHMUSTEXIST, NOCHANGEDIR, HIDEREADONLY
   ::LibWin.GetOpenFileNameW(pointerof(s)) == 0 ? nil : from_wide(room.to_unsafe)
+end
+
+# GitHub'daki son sürümün etiketi: yanıt gelene dek nil, gelmediyse "".
+pub def latest_tag : String?
+  p = ::LibUpdate.update_tag
+  return nil if p.address == 0
+  String.build do |b|
+    i = 0
+    while p[i] != 0_u8
+      b << p[i].to_i32.chr
+      i += 1
+    end
+  end
 end
 
 # Adresi varsayılan tarayıcıda açar.

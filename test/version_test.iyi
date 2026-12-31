@@ -1,0 +1,11 @@
+module test/version_test
+
+import version::{newer?}
+
+got = [["v1.4.4", "1.4.3"], ["v1.10.0", "1.9.9"], ["v2", "1.9"], ["1.4.3.1", "1.4.3"],
+       ["v1.4.3", "1.4.3"], ["v1.4.2", "1.4.3"], ["v1.4", "1.4.0"], ["", "1.4.3"], ["son", "1.4.3"], ["v1.5-beta", "1.4.3"]].map { |p| newer?(p[0], p[1]) ? "1" : "0" }.join
+if got != "1111000000"
+  puts "HATA: #{got}"
+  exit 1
+end
+puts "version ok"
