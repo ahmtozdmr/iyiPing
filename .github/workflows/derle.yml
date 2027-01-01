@@ -1,0 +1,84 @@
+# Her gönderimde testleri çalıştırır ve programı derler. Bir release yayımlanınca derlenen
+# programın kaynağını belgeler (attestation) ve zip'i release'e ekler.
+name: Derle
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  IYI: 0.22.0
+  IYI_SHA256: a6e5710e276b2b63b93591e1a6c6012d6df2a091898fc34ff3fdb99bb13d2038
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  derle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Etiket ile programın sürümü aynı mı?
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: grep -qx "VERSION = \"${TAG#v}\"" main.iyi
+      - name: Araçlar
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm mingw-w64-x86-64-dev python3-openpyxl
+          curl -fsSL -o /tmp/iyi.tar.gz "https://github.com/iyilang/iyi/releases/download/v$IYI/iyi-$IYI-linux-x86_64.tar.gz"
+          echo "$IYI_SHA256  /tmp/iyi.tar.gz" | sha256sum -c
+          mkdir /tmp/iyi
+          tar xzf /tmp/iyi.tar.gz -C /tmp/iyi
+          echo /tmp/iyi/bin >> "$GITHUB_PATH"
+      - name: Testler
+        run: |
+          for t in hosts ports config version; do iyi run "test/${t}_test.iyi"; done
+          iyi run test/export_test.iyi | python3 test/check_export.py
+          iyi build test/book_test.iyi -o /tmp/book_test
+          python3 test/check_book.py /tmp/book_test
+      - name: Derleme ve zip
+        run: |
+          mkdir paket
+          ./build.sh paket/iyiPing.exe --release -O s
+          cp README.md LICENSE paket/
+          v=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' main.iyi)
+          cd paket && zip "../iyiPing-$v.zip" iyiPing.exe README.md LICENSE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: iyiPing
+          path: iyiPing-*.zip
+
+  yayimla:
+    if: github.event_name == 'release'
+    needs: derle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: iyiPing
+      - run: unzip iyiPing-*.zip iyiPing.exe
+      - uses: actions/attest-build-provenance@8beda2b7ed98355c0e97c0a63bec38ae472e66c4 # v4
+        with:
+          subject-path: |
+            iyiPing-*.zip
+            iyiPing.exe
+      - run: gh release upload "$TAG" iyiPing-*.zip --clobber
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
